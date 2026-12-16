@@ -36,7 +36,7 @@ Page {
                 attachedSizeText = info.sizeText
                 attachedIsImage = !!info.isImage
             } else {
-                errorText = "Could not attach selected file"
+                errorText = (info && info.error) ? info.error : "Could not attach file (max 10 MB)"
             }
         })
     }

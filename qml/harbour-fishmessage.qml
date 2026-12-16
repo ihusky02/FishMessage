@@ -10,7 +10,7 @@ import "cover"
 ApplicationWindow {
     id: appWindow
 
-    property string appVersion: "0.1.0"
+    property string appVersion: "0.1.1"
     property bool updateAvailable: false
     property string latestVersion: ""
     property string latestTag: ""

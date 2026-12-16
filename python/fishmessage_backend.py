@@ -93,16 +93,28 @@ def _human_size(n: int) -> str:
     return f"{n / (1024.0 * 1024.0):.2f} MB"
 
 
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB maximum attachment size
+
+
 def inspect_attachment(url_or_path: str) -> Dict[str, Any]:
-    """Validate and describe a file chosen with the paperclip for MMS sending."""
+    """Validate and describe a file chosen with the paperclip for MMS sending (max 10 MB)."""
     p = Path(_clean_path(url_or_path))
     if not p.is_file():
-        return {"ok": False, "error": "File not found"}
+        return {"ok": False, "error": "File not found or inaccessible"}
     try:
         st = p.stat()
         size = int(st.st_size)
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
+    if size <= 0:
+        return {"ok": False, "error": "Selected file is empty"}
+    if size > MAX_ATTACHMENT_BYTES:
+        return {
+            "ok": False,
+            "error": f"File is too large ({_human_size(size)}). Maximum allowed size is 10 MB.",
+            "size": size,
+            "sizeText": _human_size(size),
+        }
     mime, _ = mimetypes.guess_type(str(p))
     mime = mime or "application/octet-stream"
     is_image = mime.startswith("image/")
@@ -112,9 +124,10 @@ def inspect_attachment(url_or_path: str) -> Dict[str, Any]:
         "name": p.name,
         "size": size,
         "sizeText": _human_size(size),
+        "maxSizeText": "10 MB",
         "mimeType": mime,
         "isImage": is_image,
-        "tooLargeWarning": size > 600 * 1024,  # Many carriers cap MMS at 300-600 KB
+        "tooLargeWarning": False,
     }
 
 

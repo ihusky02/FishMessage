@@ -194,7 +194,7 @@ Page {
                 attachedIsImage = !!info.isImage
                 attachedTooLarge = !!info.tooLargeWarning
             } else {
-                showToast("Could not attach file")
+                showToast((info && info.error) ? info.error : "Could not attach file (max 10 MB)")
             }
         })
     }
@@ -621,10 +621,9 @@ Page {
 
                     Label {
                         width: parent.width
-                        text: "MMS • " + convPage.attachedSizeText
-                              + (convPage.attachedTooLarge ? " (large for MMS)" : "")
+                        text: "MMS • " + convPage.attachedSizeText + " (max 10 MB)"
                         font.pixelSize: Theme.fontSizeExtraSmall
-                        color: convPage.attachedTooLarge ? Theme.errorColor : Theme.highlightColor
+                        color: Theme.highlightColor
                     }
                 }
 
