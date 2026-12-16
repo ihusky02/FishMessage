@@ -1,0 +1,349 @@
+import QtQuick 2.0
+import Sailfish.Silica 1.0
+import org.nemomobile.commhistory 1.0
+
+Page {
+    id: mainPage
+
+    property bool selectionMode: false
+    property var selectedIndices: ({})
+    property int selectedCount: 0
+    property string statusBanner: ""
+
+    function toggleSelection(idx) {
+        var m = Object.assign({}, selectedIndices)
+        if (m[idx]) {
+            delete m[idx]
+        } else {
+            m[idx] = true
+        }
+        selectedIndices = m
+        selectedCount = Object.keys(m).length
+        if (selectedCount === 0) selectionMode = false
+    }
+
+    function selectAllThreads() {
+        var m = {}
+        var c = groupModel.count
+        if (selectedCount === c) {
+            selectedIndices = {}
+            selectedCount = 0
+            return
+        }
+        for (var i = 0; i < c; i++) {
+            m[i] = true
+        }
+        selectedIndices = m
+        selectedCount = c
+    }
+
+    function exitSelection() {
+        selectionMode = false
+        selectedIndices = {}
+        selectedCount = 0
+    }
+
+    function deleteSelectedThreads() {
+        var indices = Object.keys(selectedIndices).map(function(k) { return parseInt(k, 10) })
+        if (indices.length === 0) return
+        // Collect ContactGroup objects before mutating model
+        var groupsToDelete = []
+        for (var i = 0; i < indices.length; i++) {
+            var cg = groupModel.at(indices[i])
+            if (cg) groupsToDelete.push(cg)
+        }
+        exitSelection()
+        remorse.execute("Deleting " + groupsToDelete.length + " conversation(s)", function() {
+            for (var j = 0; j < groupsToDelete.length; j++) {
+                try {
+                    var cg = groupsToDelete[j]
+                    var glist = cg.groups
+                    for (var g = 0; g < glist.length; g++) {
+                        glist[g].deleteGroup()
+                    }
+                } catch (e) {
+                    console.warn("deleteGroup error:", e)
+                }
+            }
+        })
+    }
+
+    function archiveSelectedThreads(removeAfter) {
+        var indices = Object.keys(selectedIndices).map(function(k) { return parseInt(k, 10) })
+        if (indices.length === 0) return
+        var items = []
+        var groupsToDelete = []
+        for (var i = 0; i < indices.length; i++) {
+            var cg = groupModel.at(indices[i])
+            if (!cg) continue
+            groupsToDelete.push(cg)
+            var title = (cg.displayNames && cg.displayNames.length > 0) ? cg.displayNames.join(", ") : ""
+            var rem = ""
+            if (cg.groups && cg.groups.length > 0 && cg.groups[0].remoteUids && cg.groups[0].remoteUids.length > 0) {
+                rem = cg.groups[0].remoteUids[0]
+            }
+            items.push({
+                "eventId": cg.lastEventId || 0,
+                "direction": "received",
+                "startTime": appWindow.formatFullTime(cg.startTime),
+                "remoteUid": rem,
+                "subject": title || rem,
+                "freeText": cg.lastMessageText || "(MMS / attachment)",
+                "attachments": []
+            })
+        }
+        exitSelection()
+        appWindow.callBackend("archive_messages", ["Threads_" + items.length, "", items], function(res) {
+            if (res && res.ok) {
+                statusBanner = "Archived " + res.count + " thread summaries."
+                bannerTimer.restart()
+                if (removeAfter) {
+                    for (var j = 0; j < groupsToDelete.length; j++) {
+                        var glist = groupsToDelete[j].groups
+                        for (var g = 0; g < glist.length; g++) {
+                            glist[g].deleteGroup()
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    RemorsePopup {
+        id: remorse
+    }
+
+    Timer {
+        id: bannerTimer
+        interval: 3500
+        onTriggered: mainPage.statusBanner = ""
+    }
+
+    SilicaListView {
+        id: threadList
+        anchors {
+            top: parent.top
+            left: parent.left
+            right: parent.right
+            bottom: selectionBar.visible ? selectionBar.top : parent.bottom
+        }
+        clip: true
+        cacheBuffer: 320
+        model: groupModel
+
+        PullDownMenu {
+            MenuItem {
+                text: appWindow.updateAvailable
+                      ? ("Update available (v" + appWindow.latestVersion + ")")
+                      : "Updates & About"
+                onClicked: pageStack.push(appWindow.pageUrl("pages/UpdatePage.qml"))
+            }
+            MenuItem {
+                text: "Archived messages"
+                onClicked: pageStack.push(appWindow.pageUrl("pages/ArchivePage.qml"))
+            }
+            MenuItem {
+                visible: groupModel.count > 0
+                text: mainPage.selectionMode ? "Cancel selection" : "Select conversations"
+                onClicked: {
+                    if (mainPage.selectionMode) {
+                        mainPage.exitSelection()
+                    } else {
+                        mainPage.selectionMode = true
+                    }
+                }
+            }
+            MenuItem {
+                text: "New message"
+                onClicked: pageStack.push(appWindow.pageUrl("pages/NewMessagePage.qml"))
+            }
+        }
+
+        header: Column {
+            width: threadList.width
+
+            PageHeader {
+                title: mainPage.selectionMode
+                       ? ("Selected: " + mainPage.selectedCount)
+                       : "FishMessage"
+                description: mainPage.statusBanner.length > 0
+                             ? mainPage.statusBanner
+                             : (appWindow.updateAvailable ? ("Update v" + appWindow.latestVersion + " available") : "")
+            }
+        }
+
+        ViewPlaceholder {
+            enabled: threadList.count === 0
+            text: "No messages yet"
+            hintText: "Pull down to write a new SMS or MMS"
+        }
+
+        delegate: BackgroundItem {
+            id: rowItem
+            width: threadList.width
+            height: Theme.itemSizeMedium + Theme.paddingSmall
+
+            property bool isSelected: !!mainPage.selectedIndices[index]
+            property var cg: model.contactGroup
+            property string remoteAddr: {
+                if (model.groups && model.groups.length > 0 && model.groups[0].remoteUids && model.groups[0].remoteUids.length > 0) {
+                    return model.groups[0].remoteUids[0]
+                }
+                return ""
+            }
+            property string localAddr: {
+                if (model.groups && model.groups.length > 0 && model.groups[0].localUid) {
+                    return model.groups[0].localUid
+                }
+                return appWindow.defaultLocalUid()
+            }
+            property string displayTitle: {
+                if (model.contactNames && model.contactNames.length > 0) {
+                    return model.contactNames.join(", ")
+                }
+                if (model.chatName && model.chatName.length > 0) {
+                    return model.chatName
+                }
+                return remoteAddr || "Unknown"
+            }
+
+            highlighted: down || isSelected
+
+            onClicked: {
+                if (mainPage.selectionMode) {
+                    mainPage.toggleSelection(index)
+                } else {
+                    appWindow.openConversation(cg, displayTitle, localAddr, remoteAddr)
+                }
+            }
+
+            onPressAndHold: {
+                if (!mainPage.selectionMode) {
+                    mainPage.selectionMode = true
+                }
+                mainPage.toggleSelection(index)
+            }
+
+            Row {
+                anchors {
+                    fill: parent
+                    leftMargin: Theme.horizontalPageMargin
+                    rightMargin: Theme.horizontalPageMargin
+                }
+                spacing: Theme.paddingMedium
+
+                // Multi-select checkbox badge (visible only in selectionMode)
+                Rectangle {
+                    visible: mainPage.selectionMode
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.iconSizeSmall
+                    height: Theme.iconSizeSmall
+                    radius: width / 2
+                    color: rowItem.isSelected ? Theme.highlightColor : "transparent"
+                    border.color: rowItem.isSelected ? Theme.highlightColor : Theme.secondaryColor
+                    border.width: 2
+
+                    Label {
+                        anchors.centerIn: parent
+                        visible: rowItem.isSelected
+                        text: "✓"
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        font.bold: true
+                        color: Theme.darkPrimaryColor
+                    }
+                }
+
+                // Unread dot
+                Rectangle {
+                    visible: !mainPage.selectionMode && model.unreadMessages > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.paddingSmall * 1.4
+                    height: width
+                    radius: width / 2
+                    color: Theme.highlightColor
+                }
+
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                           - (mainPage.selectionMode ? (Theme.iconSizeSmall + Theme.paddingMedium) : 0)
+                           - ((!mainPage.selectionMode && model.unreadMessages > 0) ? (Theme.paddingSmall * 1.4 + Theme.paddingMedium) : 0)
+                    spacing: 2
+
+                    Row {
+                        width: parent.width
+                        spacing: Theme.paddingSmall
+
+                        Label {
+                            width: parent.width - timeLbl.width - Theme.paddingSmall
+                            text: rowItem.displayTitle
+                            font.pixelSize: Theme.fontSizeMedium
+                            font.bold: model.unreadMessages > 0
+                            color: rowItem.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            truncationMode: TruncationMode.Fade
+                        }
+
+                        Label {
+                            id: timeLbl
+                            text: appWindow.formatShortTime(model.startTime)
+                            font.pixelSize: Theme.fontSizeExtraSmall
+                            color: Theme.secondaryColor
+                        }
+                    }
+
+                    Label {
+                        width: parent.width
+                        text: (model.lastMessageText && model.lastMessageText.length > 0)
+                              ? model.lastMessageText.replace(/\n/g, " ")
+                              : (model.lastEventType === CommHistory.MMSEvent ? "[MMS]" : "")
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: model.unreadMessages > 0 ? Theme.primaryColor : Theme.secondaryColor
+                        truncationMode: TruncationMode.Fade
+                    }
+                }
+            }
+        }
+
+        VerticalScrollDecorator {}
+    }
+
+    // Bottom multi-select action bar for threads
+    Rectangle {
+        id: selectionBar
+        visible: mainPage.selectionMode
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: parent.bottom
+        }
+        height: Theme.itemSizeMedium
+        color: Theme.rgba(Theme.highlightDimmerColor, 0.94)
+
+        Row {
+            anchors.centerIn: parent
+            spacing: Theme.paddingLarge * 1.5
+
+            IconButton {
+                icon.source: "image://theme/icon-m-acknowledge"
+                onClicked: mainPage.selectAllThreads()
+            }
+
+            IconButton {
+                enabled: mainPage.selectedCount > 0
+                icon.source: "image://theme/icon-m-backup"
+                onClicked: mainPage.archiveSelectedThreads(false)
+            }
+
+            IconButton {
+                enabled: mainPage.selectedCount > 0
+                icon.source: "image://theme/icon-m-delete"
+                onClicked: mainPage.deleteSelectedThreads()
+            }
+
+            IconButton {
+                icon.source: "image://theme/icon-m-close"
+                onClicked: mainPage.exitSelection()
+            }
+        }
+    }
+}

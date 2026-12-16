@@ -1,0 +1,65 @@
+import QtQuick 2.0
+import Sailfish.Silica 1.0
+
+CoverBackground {
+    id: coverPage
+
+    Column {
+        anchors {
+            top: parent.top
+            left: parent.left
+            right: parent.right
+            topMargin: Theme.paddingLarge * 1.4
+            leftMargin: Theme.paddingMedium
+            rightMargin: Theme.paddingMedium
+        }
+        spacing: Theme.paddingSmall
+
+        Image {
+            anchors.horizontalCenter: parent.horizontalCenter
+            source: "image://theme/icon-m-message"
+            width: Theme.iconSizeLarge
+            height: Theme.iconSizeLarge
+            sourceSize.width: Theme.iconSizeLarge
+            sourceSize.height: Theme.iconSizeLarge
+        }
+
+        Label {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: "FishMessage"
+            font.pixelSize: Theme.fontSizeMedium
+            color: Theme.highlightColor
+            truncationMode: TruncationMode.Fade
+        }
+
+        Label {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: appWindow.totalUnread > 0
+                  ? (appWindow.totalUnread + " unread")
+                  : (groupModel.count + " threads")
+            font.pixelSize: Theme.fontSizeSmall
+            color: appWindow.totalUnread > 0 ? Theme.primaryColor : Theme.secondaryColor
+        }
+
+        Label {
+            visible: appWindow.updateAvailable
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: "Update v" + appWindow.latestVersion
+            font.pixelSize: Theme.fontSizeExtraSmall
+            color: Theme.highlightColor
+        }
+    }
+
+    CoverActionList {
+        CoverAction {
+            iconSource: "image://theme/icon-cover-new"
+            onTriggered: {
+                appWindow.activate()
+                pageStack.push(appWindow.pageUrl("pages/NewMessagePage.qml"))
+            }
+        }
+    }
+}

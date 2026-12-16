@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=FishMessage
+Comment=Lightweight native Sailfish OS SMS & MMS client with multi-select delete/archive and inline MMS attachments
+Icon=harbour-fishmessage
+Exec=sailfish-qml harbour-fishmessage
+Categories=Network;Chat;
+
+[X-Sailjail]
+Permissions=Contacts;Messages;CommunicationHistory;Privileged;Ambience;RemovableMedia;Pictures;UserDirs;Internet
+OrganizationName=org.fishmessage
+ApplicationName=FishMessage
