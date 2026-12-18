@@ -1,6 +1,5 @@
 import QtQuick 2.0
 import Sailfish.Silica 1.0
-import Sailfish.Pickers 1.0
 import org.nemomobile.commhistory 1.0
 
 Page {
@@ -40,7 +39,6 @@ Page {
     }
 
     Component.onDestruction: {
-        // Release JS selection snapshots & hint QML GC to keep RAM tight
         selectedMap = ({})
         selectedCount = 0
         gc()
@@ -104,7 +102,6 @@ Page {
             selectedCount = 0
             return
         }
-        // Gather via visible/loaded indices from model
         var m = {}
         for (var i = 0; i < total; i++) {
             var ev = convModel.event(i)
@@ -136,7 +133,7 @@ Page {
         if (keys.length === 0) return
         var ids = keys.map(function(k) { return parseInt(k, 10) })
         exitSelection()
-        remorse.execute("Deleting " + ids.length + " message(s)", function() {
+        remorse.execute(appWindow.trFmt("deleting_messages", { count: ids.length }), function() {
             for (var i = 0; i < ids.length; i++) {
                 try {
                     convModel.deleteEvent(ids[i])
@@ -144,7 +141,7 @@ Page {
                     console.warn("deleteEvent failed:", ids[i], e)
                 }
             }
-            showToast("Deleted " + ids.length + " message(s)")
+            showToast(appWindow.trFmt("deleted_messages", { count: ids.length }))
         })
     }
 
@@ -165,12 +162,12 @@ Page {
                     for (var j = 0; j < ids.length; j++) {
                         try { convModel.deleteEvent(ids[j]) } catch (e) {}
                     }
-                    showToast("Archived & removed " + res.count + " message(s)")
+                    showToast(appWindow.trFmt("archived_removed_messages", { count: res.count }))
                 } else {
-                    showToast("Archived " + res.count + " message(s)")
+                    showToast(appWindow.trFmt("archived_messages_toast", { count: res.count }))
                 }
             } else {
-                showToast("Archive failed")
+                showToast(appWindow.tr("archive_failed"))
             }
         })
     }
@@ -194,37 +191,29 @@ Page {
                 attachedIsImage = !!info.isImage
                 attachedTooLarge = !!info.tooLargeWarning
             } else {
-                showToast((info && info.error) ? info.error : "Could not attach file (max 10 MB)")
+                showToast(appWindow.formatAttachmentError(info))
             }
         })
     }
 
     function openImagePicker() {
         showAttachChoices = false
-        var picker = pageStack.push("Sailfish.Pickers.ImagePickerPage", {
-            "title": "Select photo for MMS"
-        })
-        picker.selectedContentPropertiesChanged.connect(function() {
-            if (picker.selectedContentProperties && picker.selectedContentProperties.filePath) {
-                convPage.setAttachmentFromUrl(picker.selectedContentProperties.filePath)
-            } else if (picker.selectedContent) {
-                convPage.setAttachmentFromUrl(picker.selectedContent)
-            }
-        })
+        var picker = pageStack.push(appWindow.pageUrl("pages/SafeImagePickerPage.qml"))
+        if (picker) {
+            picker.fileSelected.connect(function(path) {
+                convPage.setAttachmentFromUrl(path)
+            })
+        }
     }
 
     function openFilePicker() {
         showAttachChoices = false
-        var picker = pageStack.push("Sailfish.Pickers.FilePickerPage", {
-            "title": "Select file for MMS"
-        })
-        picker.selectedContentPropertiesChanged.connect(function() {
-            if (picker.selectedContentProperties && picker.selectedContentProperties.filePath) {
-                convPage.setAttachmentFromUrl(picker.selectedContentProperties.filePath)
-            } else if (picker.selectedContent) {
-                convPage.setAttachmentFromUrl(picker.selectedContent)
-            }
-        })
+        var picker = pageStack.push(appWindow.pageUrl("pages/SafeFilePickerPage.qml"))
+        if (picker) {
+            picker.fileSelected.connect(function(path) {
+                convPage.setAttachmentFromUrl(path)
+            })
+        }
     }
 
     function sendCurrentMessage() {
@@ -239,16 +228,16 @@ Page {
             if (ok) {
                 clearAttachment()
                 messageInput.text = ""
-                showToast("Sending MMS...")
+                showToast(appWindow.tr("sending_mms"))
             } else {
-                showToast("MMS send failed")
+                showToast(appWindow.tr("mms_send_failed"))
             }
         } else {
             ok = appWindow.sendSms(localUid, remoteUid, txt)
             if (ok) {
                 messageInput.text = ""
             } else {
-                showToast("SMS send failed")
+                showToast(appWindow.tr("sms_send_failed"))
             }
         }
     }
@@ -257,18 +246,16 @@ Page {
         id: remorse
     }
 
-    // Header
     PageHeader {
         id: pageHdr
         title: convPage.selectionMode
-               ? ("Selected: " + convPage.selectedCount)
-               : (convPage.conversationTitle || convPage.remoteUid || "Conversation")
+               ? appWindow.trFmt("selected_count", { count: convPage.selectedCount })
+               : (convPage.conversationTitle || convPage.remoteUid || appWindow.tr("conversation"))
         description: convPage.statusBanner.length > 0
                      ? convPage.statusBanner
                      : (convPage.conversationTitle !== convPage.remoteUid ? convPage.remoteUid : "")
     }
 
-    // Message list (newest at bottom, lazy-loaded via CommConversationModel.limit)
     SilicaListView {
         id: msgList
         anchors {
@@ -285,7 +272,7 @@ Page {
 
         PullDownMenu {
             MenuItem {
-                text: convPage.selectionMode ? "Cancel selection" : "Select messages"
+                text: convPage.selectionMode ? appWindow.tr("cancel_selection") : appWindow.tr("select_messages")
                 onClicked: {
                     if (convPage.selectionMode) convPage.exitSelection()
                     else convPage.selectionMode = true
@@ -293,11 +280,11 @@ Page {
             }
             MenuItem {
                 visible: convModel.rowCount() >= convPage.messageLimit
-                text: "Load older messages (+50)"
+                text: appWindow.tr("load_older_messages")
                 onClicked: convPage.messageLimit += 50
             }
             MenuItem {
-                text: "Archived messages"
+                text: appWindow.tr("archived_messages")
                 onClicked: pageStack.push(appWindow.pageUrl("pages/ArchivePage.qml"))
             }
         }
@@ -354,7 +341,6 @@ Page {
                     layoutDirection: bubbleWrap.isOutbound ? Qt.RightToLeft : Qt.LeftToRight
                     spacing: Theme.paddingSmall
 
-                    // Selection checkmark circle
                     Rectangle {
                         visible: convPage.selectionMode
                         anchors.verticalCenter: parent.verticalCenter
@@ -375,7 +361,6 @@ Page {
                         }
                     }
 
-                    // Message bubble
                     Rectangle {
                         id: bubbleRect
                         width: Math.min(parent.width * (convPage.selectionMode ? 0.78 : 0.84), Math.max(Theme.itemSizeExtraLarge * 1.4, innerCol.implicitWidth + Theme.paddingLarge * 1.4))
@@ -410,7 +395,6 @@ Page {
                                 wrapMode: Text.Wrap
                             }
 
-                            // MMS Attachments (RAM-capped thumbnails!)
                             Repeater {
                                 model: bubbleWrap.partsList
                                 delegate: Item {
@@ -475,7 +459,6 @@ Page {
         VerticalScrollDecorator {}
     }
 
-    // Bottom Dock: EITHER Multi-Select Action Bar OR Composer with Paperclip (📎)
     Column {
         id: bottomArea
         anchors {
@@ -484,7 +467,6 @@ Page {
             bottom: parent.bottom
         }
 
-        // Archive choice strip (Archive copy vs Archive & Delete)
         Rectangle {
             visible: convPage.selectionMode && convPage.showArchiveChoices
             width: parent.width
@@ -497,20 +479,19 @@ Page {
                 spacing: Theme.paddingMedium
 
                 Button {
-                    text: "Archive copy"
+                    text: appWindow.tr("archive_copy")
                     preferredWidth: Theme.buttonWidthSmall
                     onClicked: convPage.archiveSelectedMessages(false)
                 }
 
                 Button {
-                    text: "Archive & delete"
+                    text: appWindow.tr("archive_and_delete")
                     preferredWidth: Theme.buttonWidthSmall
                     onClicked: convPage.archiveSelectedMessages(true)
                 }
             }
         }
 
-        // Multi-Select Action Bar
         Rectangle {
             visible: convPage.selectionMode
             width: parent.width
@@ -545,7 +526,6 @@ Page {
             }
         }
 
-        // Paperclip attachment type chooser (Photo vs File)
         Rectangle {
             visible: !convPage.selectionMode && convPage.showAttachChoices
             width: parent.width
@@ -558,20 +538,19 @@ Page {
                 spacing: Theme.paddingMedium
 
                 Button {
-                    text: "Photo / Image"
+                    text: appWindow.tr("photo_image")
                     preferredWidth: Theme.buttonWidthSmall
                     onClicked: convPage.openImagePicker()
                 }
 
                 Button {
-                    text: "Any File"
+                    text: appWindow.tr("any_file")
                     preferredWidth: Theme.buttonWidthSmall
                     onClicked: convPage.openFilePicker()
                 }
             }
         }
 
-        // Selected MMS Attachment preview strip
         Rectangle {
             visible: !convPage.selectionMode && convPage.attachedPath.length > 0
             width: parent.width
@@ -604,7 +583,7 @@ Page {
                     anchors.verticalCenter: parent.verticalCenter
                     width: Theme.iconSizeMedium
                     height: Theme.iconSizeMedium
-                    source: "image://theme/icon-m-file-document"
+                    source: "image://theme/icon-m-file-document" + (Theme.colorScheme === Theme.DarkOnLight ? "-dark" : "-light")
                 }
 
                 Column {
@@ -621,7 +600,7 @@ Page {
 
                     Label {
                         width: parent.width
-                        text: "MMS • " + convPage.attachedSizeText + " (max 10 MB)"
+                        text: appWindow.trFmt("mms_size_label", { size: convPage.attachedSizeText })
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.highlightColor
                     }
@@ -636,7 +615,6 @@ Page {
             }
         }
 
-        // Message Composer Bar with Paperclip (📎) directly inside the text input row!
         Rectangle {
             visible: !convPage.selectionMode
             width: parent.width
@@ -653,7 +631,6 @@ Page {
                 }
                 spacing: 0
 
-                // Paperclip button (MMS file/image selector) right in the text input area
                 IconButton {
                     id: attachBtn
                     anchors.verticalCenter: parent.verticalCenter
@@ -665,7 +642,9 @@ Page {
                 TextArea {
                     id: messageInput
                     width: parent.width - attachBtn.width - sendBtn.width
-                    placeholderText: convPage.attachedPath.length > 0 ? "Add MMS caption..." : "Write SMS or attach MMS..."
+                    placeholderText: convPage.attachedPath.length > 0
+                                     ? appWindow.tr("add_mms_caption")
+                                     : appWindow.tr("write_sms_placeholder")
                     labelVisible: false
                     height: Math.min(Theme.itemSizeLarge * 2.2, Math.max(Theme.itemSizeSmall, implicitHeight))
                 }

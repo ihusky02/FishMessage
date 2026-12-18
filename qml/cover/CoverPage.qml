@@ -37,8 +37,8 @@ CoverBackground {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             text: appWindow.totalUnread > 0
-                  ? (appWindow.totalUnread + " unread")
-                  : (groupModel.count + " threads")
+                  ? appWindow.trFmt("cover_unread", { count: appWindow.totalUnread })
+                  : appWindow.trFmt("cover_threads", { count: groupModel.count })
             font.pixelSize: Theme.fontSizeSmall
             color: appWindow.totalUnread > 0 ? Theme.primaryColor : Theme.secondaryColor
         }
@@ -47,7 +47,7 @@ CoverBackground {
             visible: appWindow.updateAvailable
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            text: "Update v" + appWindow.latestVersion
+            text: appWindow.trFmt("cover_update", { ver: appWindow.latestVersion })
             font.pixelSize: Theme.fontSizeExtraSmall
             color: Theme.highlightColor
         }

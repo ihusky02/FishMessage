@@ -13,12 +13,13 @@
 
 ## Overview
 
-**FishMessage** (`harbour-fishmessage`) is a fast, memory-efficient native Sailfish OS Silica messaging client built directly on Sailfish OS's native `libcommhistory`, `Telepathy`, `MmsHelper`, and `Sailfish.Pickers` C++ modules.
+**FishMessage** (`harbour-fishmessage`) is a fast, memory-efficient native Sailfish OS Silica messaging client built directly on Sailfish OS's native `libcommhistory`, `Telepathy`, and `MmsHelper` C++ modules.
 
 ### Key Features
+- **Automatic system-language interface:** Automatically adapts the entire UI and backend status messages to your active Sailfish OS system language (`en`, `pl`, `de`, `fr`, `es`, `it`, `cs`, `fi`, `sv`, `nl`, with English fallback).
 - **Multi-select messages & conversations:** Long-press any message (or use the pulley menu) to select as many individual SMS/MMS messages or entire threads as you want, then **delete** them in one action (with 5-second Remorse undo) or **archive** them locally.
 - **Local archiving (copy or archive & remove):** Saves selected messages—including copied MMS attachments—into `~/.local/share/harbour-fishmessage/archive/` as clean JSON + standalone offline HTML, browsable right inside **FishMessage → Archived messages**.
-- **Inline paperclip (`📎`) MMS attachment picker (up to 10 MB):** Tap the paperclip icon directly inside the text input bar to pick a photo (`ImagePickerPage`) or any file from phone storage (`FilePickerPage`, up to **10 MB**), preview it inline, and send a native MMS (with optional caption) through Sailfish OS's `MmsHelper`.
+- **Inline paperclip (`📎`) safe MMS photo & file pickers (up to 10 MB):** Tap the paperclip icon directly inside the text input bar to browse **all photos** across safe user folders (`Pictures`, `Screenshots`, `Camera`, `Downloads`, `Documents`, `android_storage`, SD card) with category filter chips, or pick any other file from a strictly sandboxed **user-folder-only file browser** that never exposes system directories or hidden dotfiles (max **10 MB**).
 - **Optimized for low RAM usage:**
   - Uses Sailfish OS's native C++ `CommGroupManager` and `CommConversationModel` with background threads and lazy pagination (`50` messages per chunk, load more on demand).
   - Caps MMS thumbnail decoding (`sourceSize: 360×360`, `asynchronous: true`, `cache: false`) and trims `ListView` cache buffers.

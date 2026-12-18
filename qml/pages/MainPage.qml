@@ -46,14 +46,13 @@ Page {
     function deleteSelectedThreads() {
         var indices = Object.keys(selectedIndices).map(function(k) { return parseInt(k, 10) })
         if (indices.length === 0) return
-        // Collect ContactGroup objects before mutating model
         var groupsToDelete = []
         for (var i = 0; i < indices.length; i++) {
             var cg = groupModel.at(indices[i])
             if (cg) groupsToDelete.push(cg)
         }
         exitSelection()
-        remorse.execute("Deleting " + groupsToDelete.length + " conversation(s)", function() {
+        remorse.execute(appWindow.trFmt("deleting_conversations", { count: groupsToDelete.length }), function() {
             for (var j = 0; j < groupsToDelete.length; j++) {
                 try {
                     var cg = groupsToDelete[j]
@@ -88,14 +87,14 @@ Page {
                 "startTime": appWindow.formatFullTime(cg.startTime),
                 "remoteUid": rem,
                 "subject": title || rem,
-                "freeText": cg.lastMessageText || "(MMS / attachment)",
+                "freeText": cg.lastMessageText || appWindow.tr("mms_attachment_fallback"),
                 "attachments": []
             })
         }
         exitSelection()
         appWindow.callBackend("archive_messages", ["Threads_" + items.length, "", items], function(res) {
             if (res && res.ok) {
-                statusBanner = "Archived " + res.count + " thread summaries."
+                statusBanner = appWindow.trFmt("archived_threads_toast", { count: res.count })
                 bannerTimer.restart()
                 if (removeAfter) {
                     for (var j = 0; j < groupsToDelete.length; j++) {
@@ -134,17 +133,17 @@ Page {
         PullDownMenu {
             MenuItem {
                 text: appWindow.updateAvailable
-                      ? ("Update available (v" + appWindow.latestVersion + ")")
-                      : "Updates & About"
+                      ? appWindow.trFmt("update_available_menu", { ver: appWindow.latestVersion })
+                      : appWindow.tr("updates_and_about")
                 onClicked: pageStack.push(appWindow.pageUrl("pages/UpdatePage.qml"))
             }
             MenuItem {
-                text: "Archived messages"
+                text: appWindow.tr("archived_messages")
                 onClicked: pageStack.push(appWindow.pageUrl("pages/ArchivePage.qml"))
             }
             MenuItem {
                 visible: groupModel.count > 0
-                text: mainPage.selectionMode ? "Cancel selection" : "Select conversations"
+                text: mainPage.selectionMode ? appWindow.tr("cancel_selection") : appWindow.tr("select_conversations")
                 onClicked: {
                     if (mainPage.selectionMode) {
                         mainPage.exitSelection()
@@ -154,7 +153,7 @@ Page {
                 }
             }
             MenuItem {
-                text: "New message"
+                text: appWindow.tr("new_message")
                 onClicked: pageStack.push(appWindow.pageUrl("pages/NewMessagePage.qml"))
             }
         }
@@ -164,18 +163,18 @@ Page {
 
             PageHeader {
                 title: mainPage.selectionMode
-                       ? ("Selected: " + mainPage.selectedCount)
+                       ? appWindow.trFmt("selected_count", { count: mainPage.selectedCount })
                        : "FishMessage"
                 description: mainPage.statusBanner.length > 0
                              ? mainPage.statusBanner
-                             : (appWindow.updateAvailable ? ("Update v" + appWindow.latestVersion + " available") : "")
+                             : (appWindow.updateAvailable ? appWindow.trFmt("update_banner", { ver: appWindow.latestVersion }) : "")
             }
         }
 
         ViewPlaceholder {
             enabled: threadList.count === 0
-            text: "No messages yet"
-            hintText: "Pull down to write a new SMS or MMS"
+            text: appWindow.tr("no_messages_yet")
+            hintText: appWindow.tr("no_messages_hint")
         }
 
         delegate: BackgroundItem {
@@ -204,7 +203,7 @@ Page {
                 if (model.chatName && model.chatName.length > 0) {
                     return model.chatName
                 }
-                return remoteAddr || "Unknown"
+                return remoteAddr || appWindow.tr("unknown")
             }
 
             highlighted: down || isSelected
@@ -232,7 +231,6 @@ Page {
                 }
                 spacing: Theme.paddingMedium
 
-                // Multi-select checkbox badge (visible only in selectionMode)
                 Rectangle {
                     visible: mainPage.selectionMode
                     anchors.verticalCenter: parent.verticalCenter
@@ -253,7 +251,6 @@ Page {
                     }
                 }
 
-                // Unread dot
                 Rectangle {
                     visible: !mainPage.selectionMode && model.unreadMessages > 0
                     anchors.verticalCenter: parent.verticalCenter
@@ -307,7 +304,6 @@ Page {
         VerticalScrollDecorator {}
     }
 
-    // Bottom multi-select action bar for threads
     Rectangle {
         id: selectionBar
         visible: mainPage.selectionMode

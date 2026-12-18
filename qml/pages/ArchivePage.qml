@@ -59,34 +59,34 @@ Page {
         PullDownMenu {
             MenuItem {
                 visible: archivePage.viewingId.length > 0
-                text: "Back to archive list"
+                text: appWindow.tr("back_to_archives")
                 onClicked: archivePage.loadList()
             }
             MenuItem {
                 visible: archivePage.viewingId.length > 0 && archivePage.viewingHasMore
-                text: "Load next 40 messages"
+                text: appWindow.tr("load_next_40")
                 onClicked: archivePage.loadMoreMessages()
             }
             MenuItem {
                 visible: archivePage.viewingId.length === 0
-                text: "Refresh"
+                text: appWindow.tr("refresh")
                 onClicked: archivePage.loadList()
             }
         }
 
         header: PageHeader {
-            title: archivePage.viewingId.length > 0 ? archivePage.viewingTitle : "Archived messages"
+            title: archivePage.viewingId.length > 0 ? archivePage.viewingTitle : appWindow.tr("archived_messages")
             description: archivePage.viewingId.length > 0
-                         ? (archivePage.viewingMessages.length + " loaded")
+                         ? appWindow.trFmt("loaded_count", { count: archivePage.viewingMessages.length })
                          : "~/.local/share/harbour-fishmessage/archive/"
         }
 
         ViewPlaceholder {
             enabled: listView.count === 0
-            text: archivePage.viewingId.length > 0 ? "Archive is empty" : "No archived messages yet"
+            text: archivePage.viewingId.length > 0 ? appWindow.tr("archive_empty") : appWindow.tr("no_archives_yet")
             hintText: archivePage.viewingId.length > 0
                       ? ""
-                      : "Long-press messages in any conversation to select & archive"
+                      : appWindow.tr("no_archives_hint")
         }
 
         delegate: ListItem {
@@ -99,10 +99,10 @@ Page {
             menu: ContextMenu {
                 enabled: archivePage.viewingId.length === 0
                 MenuItem {
-                    text: "Delete archive"
+                    text: appWindow.tr("delete_archive")
                     onClicked: {
                         var aid = modelData.id
-                        archItem.remorseAction("Deleting archive", function() {
+                        archItem.remorseAction(appWindow.tr("deleting_archive"), function() {
                             archivePage.removeArchive(aid)
                         })
                     }
@@ -115,7 +115,6 @@ Page {
                 }
             }
 
-            // Archive batch list item
             Column {
                 visible: archivePage.viewingId.length === 0
                 anchors {
@@ -137,14 +136,16 @@ Page {
                 Label {
                     width: parent.width
                     text: modelData
-                          ? ((modelData.count || 0) + " messages • " + (modelData.archivedAt || ""))
+                          ? appWindow.trFmt("messages_count_meta", {
+                                count: modelData.count || 0,
+                                date: modelData.archivedAt || ""
+                            })
                           : ""
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: Theme.secondaryColor
                 }
             }
 
-            // Individual archived message item
             Column {
                 id: msgCol
                 visible: archivePage.viewingId.length > 0
@@ -160,7 +161,10 @@ Page {
                 Label {
                     width: parent.width
                     text: modelData
-                          ? ((modelData.direction === "sent" ? "You" : (modelData.remoteUid || "Contact")) + " • " + (modelData.startTime || ""))
+                          ? ((modelData.direction === "sent"
+                              ? appWindow.tr("you")
+                              : (modelData.remoteUid || appWindow.tr("contact")))
+                             + " • " + (modelData.startTime || ""))
                           : ""
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: (modelData && modelData.direction === "sent") ? Theme.highlightColor : Theme.secondaryHighlightColor
@@ -168,7 +172,7 @@ Page {
 
                 Label {
                     width: parent.width
-                    text: (modelData && modelData.freeText) ? modelData.freeText : "[MMS attachment]"
+                    text: (modelData && modelData.freeText) ? modelData.freeText : appWindow.tr("mms_attachment_tag")
                     font.pixelSize: Theme.fontSizeSmall
                     color: Theme.primaryColor
                     wrapMode: Text.Wrap

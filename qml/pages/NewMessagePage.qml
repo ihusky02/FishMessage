@@ -1,6 +1,5 @@
 import QtQuick 2.0
 import Sailfish.Silica 1.0
-import Sailfish.Pickers 1.0
 import org.nemomobile.contacts 1.0
 
 Page {
@@ -35,34 +34,31 @@ Page {
                 attachedName = info.name
                 attachedSizeText = info.sizeText
                 attachedIsImage = !!info.isImage
+                errorText = ""
             } else {
-                errorText = (info && info.error) ? info.error : "Could not attach file (max 10 MB)"
+                errorText = appWindow.formatAttachmentError(info)
             }
         })
     }
 
     function openImagePicker() {
         showAttachChoices = false
-        var picker = pageStack.push("Sailfish.Pickers.ImagePickerPage", { "title": "Select photo for MMS" })
-        picker.selectedContentPropertiesChanged.connect(function() {
-            if (picker.selectedContentProperties && picker.selectedContentProperties.filePath) {
-                newMsgPage.setAttachmentFromUrl(picker.selectedContentProperties.filePath)
-            } else if (picker.selectedContent) {
-                newMsgPage.setAttachmentFromUrl(picker.selectedContent)
-            }
-        })
+        var picker = pageStack.push(appWindow.pageUrl("pages/SafeImagePickerPage.qml"))
+        if (picker) {
+            picker.fileSelected.connect(function(path) {
+                newMsgPage.setAttachmentFromUrl(path)
+            })
+        }
     }
 
     function openFilePicker() {
         showAttachChoices = false
-        var picker = pageStack.push("Sailfish.Pickers.FilePickerPage", { "title": "Select file for MMS" })
-        picker.selectedContentPropertiesChanged.connect(function() {
-            if (picker.selectedContentProperties && picker.selectedContentProperties.filePath) {
-                newMsgPage.setAttachmentFromUrl(picker.selectedContentProperties.filePath)
-            } else if (picker.selectedContent) {
-                newMsgPage.setAttachmentFromUrl(picker.selectedContent)
-            }
-        })
+        var picker = pageStack.push(appWindow.pageUrl("pages/SafeFilePickerPage.qml"))
+        if (picker) {
+            picker.fileSelected.connect(function(path) {
+                newMsgPage.setAttachmentFromUrl(path)
+            })
+        }
     }
 
     function sendMessage() {
@@ -70,11 +66,11 @@ Page {
         var txt = bodyInput.text
         var hasAtt = attachedPath.length > 0
         if (recipient.length === 0) {
-            errorText = "Enter a phone number or select a contact"
+            errorText = appWindow.tr("err_enter_recipient")
             return
         }
         if (!hasAtt && txt.trim().length === 0) {
-            errorText = "Enter a message or attach a file"
+            errorText = appWindow.tr("err_enter_message")
             return
         }
         errorText = ""
@@ -84,13 +80,13 @@ Page {
         if (ok) {
             pageStack.pop()
         } else {
-            errorText = hasAtt ? "Failed to send MMS" : "Failed to send SMS"
+            errorText = hasAtt ? appWindow.tr("mms_send_failed") : appWindow.tr("sms_send_failed")
         }
     }
 
     PageHeader {
         id: hdr
-        title: "New message"
+        title: appWindow.tr("new_message")
     }
 
     Column {
@@ -104,8 +100,8 @@ Page {
         TextField {
             id: recipientField
             width: parent.width
-            label: "Recipient (phone number or search contact)"
-            placeholderText: "+48... or contact name"
+            label: appWindow.tr("recipient_label")
+            placeholderText: appWindow.tr("recipient_placeholder")
             EnterKey.iconSource: "image://theme/icon-m-enter-next"
             EnterKey.onClicked: bodyInput.forceActiveFocus()
         }
@@ -121,7 +117,6 @@ Page {
         }
     }
 
-    // Lightweight contact suggestions when typing a name or partial number
     SilicaListView {
         id: contactList
         anchors {
@@ -172,7 +167,6 @@ Page {
         }
     }
 
-    // Composer Dock with Paperclip (📎)
     Column {
         id: composerDock
         anchors {
@@ -193,12 +187,12 @@ Page {
                 spacing: Theme.paddingMedium
 
                 Button {
-                    text: "Photo / Image"
+                    text: appWindow.tr("photo_image")
                     preferredWidth: Theme.buttonWidthSmall
                     onClicked: newMsgPage.openImagePicker()
                 }
                 Button {
-                    text: "Any File"
+                    text: appWindow.tr("any_file")
                     preferredWidth: Theme.buttonWidthSmall
                     onClicked: newMsgPage.openFilePicker()
                 }
@@ -262,7 +256,9 @@ Page {
                 TextArea {
                     id: bodyInput
                     width: parent.width - paperclipBtn.width - sendNewBtn.width
-                    placeholderText: newMsgPage.attachedPath.length > 0 ? "Add MMS caption..." : "Write SMS or attach MMS..."
+                    placeholderText: newMsgPage.attachedPath.length > 0
+                                     ? appWindow.tr("add_mms_caption")
+                                     : appWindow.tr("write_sms_placeholder")
                     labelVisible: false
                     height: Math.min(Theme.itemSizeLarge * 2.2, Math.max(Theme.itemSizeSmall, implicitHeight))
                 }

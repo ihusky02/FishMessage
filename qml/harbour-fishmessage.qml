@@ -4,13 +4,16 @@ import Sailfish.Messages 1.0
 import org.nemomobile.commhistory 1.0
 import org.nemomobile.messages.internal 1.0
 import io.thp.pyotherside 1.5
+import "i18n.js" as I18n
 import "pages"
 import "cover"
 
 ApplicationWindow {
     id: appWindow
 
-    property string appVersion: "0.1.1"
+    property string appVersion: "0.2.0"
+    property string uiLang: I18n.detectLang(Qt.locale().name)
+
     property bool updateAvailable: false
     property string latestVersion: ""
     property string latestTag: ""
@@ -26,6 +29,28 @@ ApplicationWindow {
     property int totalUnread: 0
     property bool backendLoaded: false
     property var _pendingBackendCalls: []
+
+    function tr(key) {
+        return I18n.tr(uiLang, key)
+    }
+
+    function trFmt(key, params) {
+        return I18n.trFmt(uiLang, key, params)
+    }
+
+    function folderLabel(folderKey, fallbackName) {
+        return I18n.folderLabel(uiLang, folderKey, fallbackName)
+    }
+
+    function formatAttachmentError(info) {
+        if (!info) return tr("attach_failed")
+        if (info.errorCode === "not_found") return tr("err_not_found")
+        if (info.errorCode === "empty_file") return tr("err_empty_file")
+        if (info.errorCode === "too_large") {
+            return trFmt("err_too_large", { size: info.sizeText || "> 10 MB" })
+        }
+        return info.error || tr("attach_failed")
+    }
 
     // Prefer auto-updated QML in ~/.local/share/harbour-fishmessage/runtime/qml/ when installed
     property string _userRuntimeQml: "file://" + StandardPaths.genericData + "/harbour-fishmessage/runtime/qml/"
@@ -197,16 +222,26 @@ ApplicationWindow {
                 appWindow.latestSha256Url = res.sha256Url || ""
                 if (res.htmlUrl) appWindow.latestHtmlUrl = res.htmlUrl
                 if (!res.ok) {
-                    appWindow.updateStatusText = "Update check failed: " + (res.error || "network error")
+                    appWindow.updateStatusText = appWindow.trFmt("update_check_failed", {
+                        err: res.error || appWindow.tr("network_error")
+                    })
                 } else if (res.hasUpdate) {
-                    appWindow.updateStatusText = "New version available: v" + res.latestVersion
+                    appWindow.updateStatusText = appWindow.trFmt("new_version_available", {
+                        ver: res.latestVersion
+                    })
                 } else {
-                    appWindow.updateStatusText = "FishMessage is up to date (v" + appWindow.appVersion + ")"
+                    appWindow.updateStatusText = appWindow.trFmt("up_to_date", {
+                        ver: appWindow.appVersion
+                    })
                 }
             })
 
             setHandler("updateInstallProgress", function(p) {
-                if (p && p.stage) appWindow.updateStatusText = p.stage
+                if (!p) return
+                if (p.stageKey === "downloading") appWindow.updateStatusText = appWindow.tr("stage_downloading")
+                else if (p.stageKey === "verifying") appWindow.updateStatusText = appWindow.tr("stage_verifying")
+                else if (p.stageKey === "extracting") appWindow.updateStatusText = appWindow.tr("stage_extracting")
+                else if (p.stage) appWindow.updateStatusText = p.stage
             })
 
             setHandler("updateInstallFinished", function(res) {
@@ -215,9 +250,13 @@ ApplicationWindow {
                     appWindow.appVersion = res.installedVersion || appWindow.latestVersion
                     appWindow.updateAvailable = false
                     appWindow.updateInstalledNeedsRestart = true
-                    appWindow.updateStatusText = "Updated to v" + appWindow.appVersion + "! Close and reopen FishMessage."
+                    appWindow.updateStatusText = appWindow.trFmt("updated_restart", {
+                        ver: appWindow.appVersion
+                    })
                 } else {
-                    appWindow.updateStatusText = "Update failed: " + ((res && res.error) ? res.error : "unknown error")
+                    appWindow.updateStatusText = appWindow.trFmt("update_failed", {
+                        err: (res && res.error) ? res.error : appWindow.tr("unknown_error")
+                    })
                 }
             })
 
@@ -225,6 +264,12 @@ ApplicationWindow {
                 appWindow.backendLoaded = true
                 call("fishmessage_backend.get_current_version", [], function(v) {
                     if (v) appWindow.appVersion = v
+                })
+                // Fallback locale sync from /etc/locale.conf if Qt.locale() reports C/en
+                call("fishmessage_backend.get_system_language", [], function(sysLang) {
+                    if (sysLang && appWindow.uiLang === "en" && sysLang !== "en") {
+                        appWindow.uiLang = I18n.detectLang(sysLang)
+                    }
                 })
                 var queue = appWindow._pendingBackendCalls.slice()
                 appWindow._pendingBackendCalls = []
@@ -237,7 +282,7 @@ ApplicationWindow {
         onError: {
             appWindow.updateChecking = false
             appWindow.updateInstalling = false
-            appWindow.updateStatusText = "Helper error: " + traceback
+            appWindow.updateStatusText = appWindow.trFmt("helper_error", { err: traceback })
         }
     }
 
@@ -251,7 +296,7 @@ ApplicationWindow {
         if (updateChecking || updateInstalling) return
         if (force) {
             updateChecking = true
-            updateStatusText = "Checking GitHub for updates..."
+            updateStatusText = tr("checking_updates")
         }
         callBackend("check_update", [!!force])
     }
@@ -259,7 +304,7 @@ ApplicationWindow {
     function installLatestUpdate() {
         if (updateInstalling || !latestDownloadUrl) return
         updateInstalling = true
-        updateStatusText = "Starting download..."
+        updateStatusText = tr("starting_download")
         callBackend("install_update", [latestDownloadUrl, latestSha256Url, latestVersion])
     }
 

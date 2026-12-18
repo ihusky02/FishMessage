@@ -16,7 +16,7 @@ Page {
             spacing: Theme.paddingMedium
 
             PageHeader {
-                title: "Updates & About"
+                title: appWindow.tr("updates_and_about")
             }
 
             SectionHeader {
@@ -24,22 +24,22 @@ Page {
             }
 
             DetailItem {
-                label: "Installed version"
+                label: appWindow.tr("installed_version")
                 value: "v" + appWindow.appVersion
             }
 
             DetailItem {
-                label: "GitHub repository"
+                label: appWindow.tr("github_repo")
                 value: "ihusky02/FishMessage"
             }
 
             DetailItem {
-                label: "License"
+                label: appWindow.tr("license")
                 value: "GPL-3.0-or-later"
             }
 
             SectionHeader {
-                text: "GitHub Auto-Update"
+                text: appWindow.tr("github_auto_update")
             }
 
             Row {
@@ -63,7 +63,7 @@ Page {
                            : Theme.secondaryColor
                     text: appWindow.updateStatusText.length > 0
                           ? appWindow.updateStatusText
-                          : "Tap below to check GitHub Releases for a newer FishMessage tag."
+                          : appWindow.tr("update_tap_hint")
                 }
             }
 
@@ -80,7 +80,7 @@ Page {
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 enabled: !appWindow.updateChecking && !appWindow.updateInstalling
-                text: "Check for updates"
+                text: appWindow.tr("check_for_updates")
                 onClicked: appWindow.checkForUpdates(true)
             }
 
@@ -88,12 +88,12 @@ Page {
                 visible: appWindow.updateAvailable && appWindow.latestDownloadUrl.length > 0
                 anchors.horizontalCenter: parent.horizontalCenter
                 enabled: !appWindow.updateInstalling
-                text: "Download & install v" + appWindow.latestVersion
+                text: appWindow.trFmt("download_and_install", { ver: appWindow.latestVersion })
                 onClicked: appWindow.installLatestUpdate()
             }
 
             SectionHeader {
-                text: "Memory & Privacy"
+                text: appWindow.tr("memory_and_privacy")
             }
 
             Label {
@@ -102,7 +102,7 @@ Page {
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.fontSizeExtraSmall
                 color: Theme.secondaryColor
-                text: "FishMessage reads SMS/MMS directly through Sailfish OS's native C++ commhistory models with lazy pagination, RAM-capped MMS thumbnails, and on-demand Python helpers. Archives stay strictly local on your device under ~/.local/share/harbour-fishmessage/archive/."
+                text: appWindow.tr("memory_privacy_desc")
             }
         }
     }

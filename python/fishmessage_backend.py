@@ -4,8 +4,11 @@
 Handles only non-realtime tasks so the main QML/C++ commhistory UI uses minimal RAM:
 1. Archiving multi-selected SMS/MMS messages (+ streaming MMS attachment copies)
 2. Paginated browsing & deletion of archived message batches
-3. Inspecting MMS attachment files chosen via the paperclip button
-4. Checking & installing signed/checksum-verified updates from GitHub Releases
+3. Inspecting MMS attachment files chosen via the paperclip button (max 10 MB)
+4. Scanning safe user directories for ALL photos (Pictures, Screenshots, Camera,
+   Downloads, Documents, android_storage, SD card) and providing a strictly
+   sandboxed safe-folder file browser that never exposes system directories
+5. Checking & installing SHA-256-verified updates from GitHub Releases
    (https://github.com/ihusky02/FishMessage) into ~/.local/share/harbour-fishmessage/runtime/
    without requiring root permissions.
 
@@ -28,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     import pyotherside  # type: ignore
@@ -48,6 +51,181 @@ ARCHIVE_DIR = USER_DATA_DIR / "archive"
 RUNTIME_DIR = USER_DATA_DIR / "runtime"
 UPDATE_META_FILE = USER_DATA_DIR / "update_check.json"
 SYS_APP_DIR = Path("/usr/share/harbour-fishmessage")
+
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB maximum attachment size
+
+IMAGE_EXTENSIONS = frozenset({
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif",
+})
+VIDEO_EXTENSIONS = frozenset({
+    ".mp4", ".mkv", ".webm", ".3gp", ".mov", ".avi", ".m4v",
+})
+AUDIO_EXTENSIONS = frozenset({
+    ".mp3", ".ogg", ".opus", ".flac", ".wav", ".m4a", ".aac", ".amr",
+})
+DOC_EXTENSIONS = frozenset({
+    ".txt", ".md", ".doc", ".docx", ".odt", ".rtf", ".xls", ".xlsx", ".ods",
+    ".ppt", ".pptx", ".odp", ".csv", ".vcf", ".ics", ".epub",
+})
+ARCHIVE_EXTENSIONS = frozenset({
+    ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+})
+
+# Directories that should never be entered even inside safe user folders
+SKIP_DIR_NAMES = frozenset({
+    ".thumbnails",
+    "thumbnails",
+    "lost+found",
+    "$recycle.bin",
+    "system volume information",
+    "__pycache__",
+})
+
+# Relative paths under SD card / android_storage to skip (app private caches)
+SKIP_REL_PREFIXES = (
+    "android/data",
+    "android/obb",
+    "android/media",
+)
+
+# Lightweight backend error/progress fallback translations (QML also translates via codes)
+_BACKEND_MSG: Dict[str, Dict[str, str]] = {
+    "en": {
+        "not_found": "File not found or inaccessible",
+        "empty_file": "Selected file is empty",
+        "too_large": "File is too large ({size}). Maximum allowed size is 10 MB.",
+        "read_error": "Could not read file",
+        "no_messages": "No messages selected",
+        "downloading": "Downloading update package...",
+        "verifying": "Verifying SHA-256 checksum...",
+        "extracting": "Extracting update...",
+    },
+    "pl": {
+        "not_found": "Nie znaleziono pliku lub brak dostępu",
+        "empty_file": "Wybrany plik jest pusty",
+        "too_large": "Plik jest za duży ({size}). Maksymalny rozmiar to 10 MB.",
+        "read_error": "Nie można odczytać pliku",
+        "no_messages": "Nie zaznaczono żadnych wiadomości",
+        "downloading": "Pobieranie pakietu aktualizacji...",
+        "verifying": "Weryfikacja sumy kontrolnej SHA-256...",
+        "extracting": "Rozpakowywanie aktualizacji...",
+    },
+    "de": {
+        "not_found": "Datei nicht gefunden oder nicht zugänglich",
+        "empty_file": "Ausgewählte Datei ist leer",
+        "too_large": "Datei ist zu groß ({size}). Maximal zulässig sind 10 MB.",
+        "read_error": "Datei konnte nicht gelesen werden",
+        "no_messages": "Keine Nachrichten ausgewählt",
+        "downloading": "Update-Paket wird heruntergeladen...",
+        "verifying": "SHA-256-Prüfsumme wird überprüft...",
+        "extracting": "Update wird entpackt...",
+    },
+    "fr": {
+        "not_found": "Fichier introuvable ou inaccessible",
+        "empty_file": "Le fichier sélectionné est vide",
+        "too_large": "Le fichier est trop volumineux ({size}). Taille maximale : 10 Mo.",
+        "read_error": "Impossible de lire le fichier",
+        "no_messages": "Aucun message sélectionné",
+        "downloading": "Téléchargement de la mise à jour...",
+        "verifying": "Vérification de la somme SHA-256...",
+        "extracting": "Extraction de la mise à jour...",
+    },
+    "es": {
+        "not_found": "Archivo no encontrado o inaccesible",
+        "empty_file": "El archivo seleccionado está vacío",
+        "too_large": "El archivo es demasiado grande ({size}). Tamaño máximo: 10 MB.",
+        "read_error": "No se pudo leer el archivo",
+        "no_messages": "No hay mensajes seleccionados",
+        "downloading": "Descargando paquete de actualización...",
+        "verifying": "Verificando suma SHA-256...",
+        "extracting": "Extrayendo actualización...",
+    },
+    "it": {
+        "not_found": "File non trovato o inaccessibile",
+        "empty_file": "Il file selezionato è vuoto",
+        "too_large": "Il file è troppo grande ({size}). Dimensione massima: 10 MB.",
+        "read_error": "Impossibile leggere il file",
+        "no_messages": "Nessun messaggio selezionato",
+        "downloading": "Download dell'aggiornamento...",
+        "verifying": "Verifica checksum SHA-256...",
+        "extracting": "Estrazione dell'aggiornamento...",
+    },
+    "cs": {
+        "not_found": "Soubor nenalezen nebo není přístupný",
+        "empty_file": "Vybraný soubor je prázdný",
+        "too_large": "Soubor je příliš velký ({size}). Maximální velikost je 10 MB.",
+        "read_error": "Soubor nelze přečíst",
+        "no_messages": "Nebyly vybrány žádné zprávy",
+        "downloading": "Stahování aktualizace...",
+        "verifying": "Ověřování kontrolního součtu SHA-256...",
+        "extracting": "Rozbalování aktualizace...",
+    },
+    "fi": {
+        "not_found": "Tiedostoa ei löydy tai siihen ei ole pääsyä",
+        "empty_file": "Valittu tiedosto on tyhjä",
+        "too_large": "Tiedosto on liian suuri ({size}). Enimmäiskoko on 10 Mt.",
+        "read_error": "Tiedostoa ei voitu lukea",
+        "no_messages": "Viestejä ei ole valittu",
+        "downloading": "Ladataan päivityspakettia...",
+        "verifying": "Tarkistetaan SHA-256-tarkistussummaa...",
+        "extracting": "Puretaan päivitystä...",
+    },
+    "sv": {
+        "not_found": "Filen hittades inte eller är otillgänglig",
+        "empty_file": "Vald fil är tom",
+        "too_large": "Filen är för stor ({size}). Högsta tillåtna storlek är 10 MB.",
+        "read_error": "Kunde inte läsa filen",
+        "no_messages": "Inga meddelanden valda",
+        "downloading": "Laddar ner uppdateringspaket...",
+        "verifying": "Verifierar SHA-256-kontrollsumma...",
+        "extracting": "Packar upp uppdatering...",
+    },
+    "nl": {
+        "not_found": "Bestand niet gevonden of niet toegankelijk",
+        "empty_file": "Geselecteerd bestand is leeg",
+        "too_large": "Bestand is te groot ({size}). Maximale grootte is 10 MB.",
+        "read_error": "Kan bestand niet lezen",
+        "no_messages": "Geen berichten geselecteerd",
+        "downloading": "Updatepakket downloaden...",
+        "verifying": "SHA-256-controlesom verifiëren...",
+        "extracting": "Update uitpakken...",
+    },
+}
+
+
+def get_system_language() -> str:
+    """Detect active Sailfish OS 2-letter UI language code (e.g. 'pl', 'en', 'de')."""
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        val = (os.environ.get(var) or "").strip()
+        if val and val.lower() not in ("c", "posix", "c.utf-8", "c.utf8"):
+            code = re.split(r"[_.\-:@]", val)[0].lower()
+            if len(code) == 2 and code.isalpha():
+                return code
+    try:
+        locale_conf = Path("/etc/locale.conf")
+        if locale_conf.is_file():
+            for line in locale_conf.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if line.startswith(("LANG=", "LC_MESSAGES=", "LC_ALL=")):
+                    raw = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    code = re.split(r"[_.\-:@]", raw)[0].lower()
+                    if len(code) == 2 and code.isalpha():
+                        return code
+    except OSError:
+        pass
+    return "en"
+
+
+def _t(key: str, **kwargs: Any) -> str:
+    lang = get_system_language()
+    table = _BACKEND_MSG.get(lang) or _BACKEND_MSG["en"]
+    template = table.get(key) or _BACKEND_MSG["en"].get(key) or key
+    if kwargs:
+        try:
+            return template.format(**kwargs)
+        except Exception:
+            return template
+    return template
 
 
 def _clean_path(url_or_path: str) -> str:
@@ -82,7 +260,7 @@ def get_current_version() -> str:
     if v_sys:
         return v_sys
     v_local = _read_version_file(Path(__file__).resolve().parent.parent / "VERSION")
-    return v_local or "0.1.0"
+    return v_local or "0.2.0"
 
 
 def _human_size(n: int) -> str:
@@ -93,27 +271,445 @@ def _human_size(n: int) -> str:
     return f"{n / (1024.0 * 1024.0):.2f} MB"
 
 
-MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB maximum attachment size
+# --- Sandboxed Safe User Directories (Zero System Folder Exposure) ---
+
+def _safe_roots(home_override: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Build curated list of existing, readable safe user directories ONLY.
+
+    Never includes '/', '/etc', '/usr', '/var', '/home', or any hidden '.*' folder.
+    """
+    home = home_override if home_override is not None else Path.home()
+    candidates: List[Tuple[str, str, Path, bool]] = [
+        # (id, folderKey, path, scan_for_images)
+        ("pictures", "pictures", home / "Pictures", True),
+        ("downloads", "downloads", home / "Downloads", True),
+        ("documents", "documents", home / "Documents", True),
+        ("dcim", "camera", home / "DCIM", True),
+        ("videos", "videos", home / "Videos", False),
+        ("music", "music", home / "Music", False),
+        ("public", "public", home / "Public", True),
+        ("desktop", "desktop", home / "Desktop", True),
+        # Sailjail-whitelisted Android / Waydroid shared media directories
+        ("android_pictures", "android_pictures", home / "android_storage" / "Pictures", True),
+        ("android_dcim", "android_camera", home / "android_storage" / "DCIM", True),
+        ("android_downloads", "android_downloads", home / "android_storage" / "Download", True),
+        ("android_documents", "android_documents", home / "android_storage" / "Documents", True),
+        ("android_videos", "android_videos", home / "android_storage" / "Movies", False),
+        ("android_music", "android_music", home / "android_storage" / "Music", False),
+    ]
+
+    # Discover mounted removable SD cards only when running against real home
+    if home_override is None:
+        user_name = home.name
+        for media_base in (Path("/run/media") / user_name, Path("/media/sdcard")):
+            try:
+                if media_base.is_dir():
+                    for child in sorted(media_base.iterdir()):
+                        if child.name.startswith("."):
+                            continue
+                        if child.is_dir():
+                            candidates.append((f"sd_{child.name}", "sdcard", child, True))
+            except OSError:
+                pass
+
+    roots: List[Dict[str, Any]] = []
+    seen_real: Set[str] = set()
+    for root_id, folder_key, path_obj, img_scan in candidates:
+        try:
+            if not path_obj.is_dir():
+                continue
+            real = os.path.realpath(str(path_obj))
+            # Never allow root '/' or home itself to sneak in via symlink
+            if real in ("/", str(home), os.path.realpath(str(home))):
+                continue
+            if real in seen_real:
+                continue
+            # Ensure directory is readable inside Sailjail
+            with os.scandir(real) as it:
+                next(it, None)
+            seen_real.add(real)
+            roots.append({
+                "id": root_id,
+                "folderKey": folder_key,
+                "name": path_obj.name,
+                "path": real,
+                "imageScan": img_scan,
+            })
+        except OSError:
+            continue
+    return roots
+
+
+def _is_within_root(real_target: str, real_root: str) -> bool:
+    try:
+        return os.path.commonpath([real_target, real_root]) == real_root
+    except ValueError:
+        return False
+
+
+def _match_safe_root(target_path: str, roots: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Verify target_path resolves strictly inside one of the allowed safe roots."""
+    if not target_path:
+        return None
+    try:
+        real_target = os.path.realpath(target_path)
+    except OSError:
+        return None
+    # Prefer the most specific (longest) matching safe root
+    best: Optional[Dict[str, Any]] = None
+    for r in roots:
+        rp = r["path"]
+        if _is_within_root(real_target, rp):
+            if best is None or len(rp) > len(best["path"]):
+                best = r
+    return best
+
+
+def _has_hidden_segment(real_target: str, real_root: str) -> bool:
+    """Return True if any path component below real_root starts with '.' or is blocked."""
+    rel = os.path.relpath(real_target, real_root)
+    if rel in (".", ""):
+        return False
+    parts = Path(rel).parts
+    for part in parts:
+        if part.startswith(".") or part.lower() in SKIP_DIR_NAMES:
+            return True
+    rel_lower = rel.replace("\\", "/").lower()
+    for pref in SKIP_REL_PREFIXES:
+        if rel_lower == pref or rel_lower.startswith(pref + "/"):
+            return True
+    return False
+
+
+def _classify_image_category(root: Dict[str, Any], rel_dir: str) -> str:
+    """Map an image's location to a semantic filter category key."""
+    rk = root["folderKey"]
+    parts_low = [p.lower() for p in Path(rel_dir).parts if p not in (".", "")]
+    if any("screenshot" in p or "zrzut" in p for p in parts_low):
+        return "screenshots"
+    if any(p in ("camera", "dcim", "aparat") for p in parts_low):
+        return "camera"
+    if rk in ("pictures", "android_pictures"):
+        return "pictures"
+    if rk in ("camera", "android_camera"):
+        return "camera"
+    if rk in ("downloads", "android_downloads"):
+        return "downloads"
+    if rk in ("documents", "android_documents"):
+        return "documents"
+    if rk == "sdcard":
+        return "sdcard"
+    return "other"
+
+
+def _file_kind(name: str) -> str:
+    ext = Path(name).suffix.lower()
+    if ext in IMAGE_EXTENSIONS:
+        return "image"
+    if ext == ".pdf":
+        return "pdf"
+    if ext in VIDEO_EXTENSIONS:
+        return "video"
+    if ext in AUDIO_EXTENSIONS:
+        return "audio"
+    if ext in DOC_EXTENSIONS:
+        return "document"
+    if ext in ARCHIVE_EXTENSIONS:
+        return "archive"
+    return "file"
+
+
+def list_safe_images(
+    category_filter: str = "",
+    limit: int = 180,
+    offset: int = 0,
+    home_override: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Recursively find ALL images across safe user directories.
+
+    Scans Pictures (including Screenshots & Camera), Downloads, Documents, DCIM,
+    Public, Desktop, android_storage media dirs, and mounted SD cards.
+    Skips all hidden files/directories (including .thumbnails), system dirs,
+    and symlinks escaping safe roots. Sorted newest-first.
+    """
+    roots = _safe_roots(home_override=home_override)
+    all_images: List[Dict[str, Any]] = []
+    seen_inodes: Set[Tuple[int, int]] = set()
+    category_counts: Dict[str, int] = {}
+    max_depth = 8
+
+    for root in roots:
+        if not root.get("imageScan"):
+            continue
+        root_real = root["path"]
+        stack: List[Tuple[str, int]] = [(root_real, 0)]
+        while stack:
+            cur_dir, depth = stack.pop()
+            if depth > max_depth:
+                continue
+            try:
+                with os.scandir(cur_dir) as it:
+                    for entry in it:
+                        name = entry.name
+                        if not name or name.startswith("."):
+                            continue
+                        try:
+                            is_dir = entry.is_dir(follow_symlinks=True)
+                        except OSError:
+                            continue
+                        if is_dir:
+                            if name.lower() in SKIP_DIR_NAMES:
+                                continue
+                            try:
+                                sub_real = os.path.realpath(entry.path)
+                            except OSError:
+                                continue
+                            if not _is_within_root(sub_real, root_real):
+                                continue
+                            if _has_hidden_segment(sub_real, root_real):
+                                continue
+                            stack.append((sub_real, depth + 1))
+                            continue
+
+                        ext = os.path.splitext(name)[1].lower()
+                        if ext not in IMAGE_EXTENSIONS:
+                            continue
+                        try:
+                            file_real = os.path.realpath(entry.path)
+                            if not _is_within_root(file_real, root_real):
+                                continue
+                            st = os.stat(file_real)
+                        except OSError:
+                            continue
+                        size = int(st.st_size)
+                        if size <= 0:
+                            continue
+                        inode_key = (int(st.st_dev), int(st.st_ino))
+                        if inode_key in seen_inodes:
+                            continue
+                        seen_inodes.add(inode_key)
+
+                        rel_parent = os.path.relpath(os.path.dirname(file_real), root_real)
+                        cat = _classify_image_category(root, rel_parent)
+                        category_counts[cat] = category_counts.get(cat, 0) + 1
+                        rel_display = root["name"] if rel_parent in (".", "") else f"{root['name']}/{rel_parent}"
+
+                        all_images.append({
+                            "path": file_real,
+                            "name": name,
+                            "category": cat,
+                            "folderKey": cat,
+                            "folderLabel": rel_display,
+                            "size": size,
+                            "sizeText": _human_size(size),
+                            "tooLarge": size > MAX_ATTACHMENT_BYTES,
+                            "mtime": float(st.st_mtime),
+                        })
+            except OSError:
+                continue
+
+    # Newest photos first
+    all_images.sort(key=lambda item: (-item["mtime"], item["name"].lower()))
+
+    total_all = len(all_images)
+    cat_filter = (category_filter or "").strip().lower()
+    if cat_filter and cat_filter != "all":
+        filtered = [img for img in all_images if img["category"] == cat_filter]
+    else:
+        filtered = all_images
+
+    start = max(0, int(offset))
+    lim = max(1, min(500, int(limit)))
+    page_items = filtered[start : start + lim]
+
+    # Ordered category chips (only non-empty categories)
+    cat_order = ("screenshots", "camera", "pictures", "downloads", "documents", "sdcard", "other")
+    categories = [{"key": "all", "count": total_all}]
+    for ck in cat_order:
+        cnt = category_counts.get(ck, 0)
+        if cnt > 0:
+            categories.append({"key": ck, "count": cnt})
+
+    return {
+        "ok": True,
+        "images": page_items,
+        "total": len(filtered),
+        "totalAll": total_all,
+        "hasMore": (start + len(page_items)) < len(filtered),
+        "categories": categories,
+    }
+
+
+def _quick_folder_count(dir_path: str) -> int:
+    """Count visible non-hidden items inside a folder (fast, capped)."""
+    cnt = 0
+    try:
+        with os.scandir(dir_path) as it:
+            for entry in it:
+                if entry.name.startswith("."):
+                    continue
+                if entry.name.lower() in SKIP_DIR_NAMES:
+                    continue
+                cnt += 1
+                if cnt >= 999:
+                    break
+    except OSError:
+        pass
+    return cnt
+
+
+def list_safe_files(
+    dir_path: str = "",
+    home_override: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Strictly sandboxed safe-folder file browser.
+
+    At root (dir_path == ''), lists ONLY safe user folders (Downloads, Documents,
+    Pictures, Videos, Music, Public, android_storage media dirs, SD card).
+    NEVER exposes '/', '/etc', '/usr', '/var', '/home', or hidden '.*' entries.
+    """
+    roots = _safe_roots(home_override=home_override)
+    target = _clean_path(dir_path)
+
+    # Safe root view: show only curated user folders
+    if not target:
+        folders: List[Dict[str, Any]] = []
+        for r in roots:
+            folders.append({
+                "path": r["path"],
+                "name": r["name"],
+                "folderKey": r["folderKey"],
+                "isRoot": True,
+                "itemCount": _quick_folder_count(r["path"]),
+            })
+        return {
+            "ok": True,
+            "isRoot": True,
+            "canGoUp": False,
+            "parentPath": "",
+            "currentPath": "",
+            "currentFolderKey": "",
+            "currentName": "",
+            "breadcrumb": "",
+            "folders": folders,
+            "files": [],
+        }
+
+    # Validate target strictly resides inside one of our safe roots
+    matched_root = _match_safe_root(target, roots)
+    if matched_root is None:
+        # Refuse any escape attempt (e.g. '/', '/etc', '/home', '..') -> return safe root
+        return list_safe_files("", home_override=home_override)
+
+    real_target = os.path.realpath(target)
+    root_real = matched_root["path"]
+
+    if not os.path.isdir(real_target) or _has_hidden_segment(real_target, root_real):
+        return list_safe_files("", home_override=home_override)
+
+    # Determine safe parent (never goes above safe root; going up from a safe root returns to "")
+    if real_target == root_real:
+        parent_path = ""
+        rel_crumb = ""
+    else:
+        p = os.path.dirname(real_target)
+        parent_path = p if _is_within_root(p, root_real) else ""
+        rel_crumb = os.path.relpath(real_target, root_real).replace("\\", "/")
+
+    subfolders: List[Dict[str, Any]] = []
+    files: List[Dict[str, Any]] = []
+
+    try:
+        with os.scandir(real_target) as it:
+            for entry in it:
+                name = entry.name
+                if not name or name.startswith("."):
+                    continue
+                try:
+                    entry_real = os.path.realpath(entry.path)
+                except OSError:
+                    continue
+                # Prevent symlink escape outside safe root
+                if not _is_within_root(entry_real, root_real):
+                    continue
+                if _has_hidden_segment(entry_real, root_real):
+                    continue
+
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=True)
+                except OSError:
+                    continue
+
+                if is_dir:
+                    if name.lower() in SKIP_DIR_NAMES:
+                        continue
+                    subfolders.append({
+                        "path": entry_real,
+                        "name": name,
+                        "folderKey": "screenshots" if "screenshot" in name.lower() else ("camera" if name.lower() in ("camera", "dcim") else ""),
+                        "isRoot": False,
+                        "itemCount": _quick_folder_count(entry_real),
+                    })
+                else:
+                    try:
+                        if not os.path.isfile(entry_real):
+                            continue
+                        st = os.stat(entry_real)
+                    except OSError:
+                        continue
+                    size = int(st.st_size)
+                    kind = _file_kind(name)
+                    files.append({
+                        "path": entry_real,
+                        "name": name,
+                        "size": size,
+                        "sizeText": _human_size(size),
+                        "isEmpty": size <= 0,
+                        "tooLarge": size > MAX_ATTACHMENT_BYTES,
+                        "isImage": kind == "image",
+                        "kind": kind,
+                        "mtime": float(st.st_mtime),
+                    })
+    except OSError:
+        pass
+
+    subfolders.sort(key=lambda d: d["name"].lower())
+    files.sort(key=lambda f: (-f["mtime"], f["name"].lower()))
+
+    return {
+        "ok": True,
+        "isRoot": False,
+        "canGoUp": True,
+        "parentPath": parent_path,
+        "currentPath": real_target,
+        "currentFolderKey": matched_root["folderKey"],
+        "currentName": os.path.basename(real_target),
+        "breadcrumb": rel_crumb,
+        "folders": subfolders,
+        "files": files,
+    }
 
 
 def inspect_attachment(url_or_path: str) -> Dict[str, Any]:
     """Validate and describe a file chosen with the paperclip for MMS sending (max 10 MB)."""
     p = Path(_clean_path(url_or_path))
     if not p.is_file():
-        return {"ok": False, "error": "File not found or inaccessible"}
+        return {"ok": False, "errorCode": "not_found", "error": _t("not_found")}
     try:
         st = p.stat()
         size = int(st.st_size)
     except OSError as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "errorCode": "read_error", "error": str(exc)}
     if size <= 0:
-        return {"ok": False, "error": "Selected file is empty"}
+        return {"ok": False, "errorCode": "empty_file", "error": _t("empty_file")}
     if size > MAX_ATTACHMENT_BYTES:
+        sz_txt = _human_size(size)
         return {
             "ok": False,
-            "error": f"File is too large ({_human_size(size)}). Maximum allowed size is 10 MB.",
+            "errorCode": "too_large",
+            "error": _t("too_large", size=sz_txt),
             "size": size,
-            "sizeText": _human_size(size),
+            "sizeText": sz_txt,
         }
     mime, _ = mimetypes.guess_type(str(p))
     mime = mime or "application/octet-stream"
@@ -143,7 +739,7 @@ def archive_messages(
 ) -> Dict[str, Any]:
     """Archive selected SMS/MMS messages to ~/.local/share/harbour-fishmessage/archive/."""
     if not items:
-        return {"ok": False, "error": "No messages selected"}
+        return {"ok": False, "errorCode": "no_messages", "error": _t("no_messages")}
 
     ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
     now = datetime.datetime.now()
@@ -199,7 +795,6 @@ def archive_messages(
             "attachments": copied_atts,
         })
 
-    # Sort chronologically by startTime string if ISO-like, otherwise keep order
     normalized.sort(key=lambda m: (m.get("startTime") or "", m.get("eventId") or 0))
 
     meta = {
@@ -215,6 +810,7 @@ def archive_messages(
     (batch_dir / "messages.json").write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # Also generate lightweight standalone HTML archive
+    lang = get_system_language()
     rows = []
     for m in normalized:
         cls = "sent" if m["direction"] == "sent" else "recv"
@@ -235,9 +831,9 @@ def archive_messages(
         )
 
     html_out = (
-        "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+        f"<!DOCTYPE html><html lang='{html_lib.escape(lang)}'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<title>FishMessage Archive — {html_lib.escape(meta['title'])}</title>"
+        f"<title>FishMessage — {html_lib.escape(meta['title'])}</title>"
         "<style>body{font-family:sans-serif;background:#11161c;color:#eef3f7;margin:0;padding:16px}"
         ".hdr{margin-bottom:16px;border-bottom:1px solid #2b3844;padding-bottom:10px}"
         ".row{display:flex;margin:8px 0}.row.sent{justify-content:flex-end}"
@@ -247,7 +843,7 @@ def archive_messages(
         ".subj{font-weight:700;margin-bottom:4px}.att img{max-width:100%;max-height:320px;border-radius:8px;margin-top:6px}"
         "</style></head><body>"
         f"<div class='hdr'><h2>{html_lib.escape(meta['title'])}</h2>"
-        f"<small>{html_lib.escape(meta['remoteUid'])} &middot; {meta['count']} messages &middot; Archived {meta['archivedAt']}</small></div>"
+        f"<small>{html_lib.escape(meta['remoteUid'])} &middot; {meta['count']} &middot; {meta['archivedAt']}</small></div>"
         + "".join(rows)
         + "</body></html>"
     )
@@ -292,7 +888,6 @@ def read_archive(archive_id: str, limit: int = 50, offset: int = 0) -> Dict[str,
         all_msgs = json.loads(msg_file.read_text(encoding="utf-8"))
         total = len(all_msgs)
         chunk = all_msgs[max(0, int(offset)) : max(0, int(offset)) + max(1, int(limit))]
-        # Resolve relative attachment paths for display
         for m in chunk:
             for a in m.get("attachments") or []:
                 a["absPath"] = str(batch_dir / a.get("file", ""))
@@ -447,7 +1042,7 @@ def install_update(download_url: str, sha256_url: str = "", target_version: str 
     def _worker() -> None:
         tmp_dir = USER_DATA_DIR / ".update_tmp"
         try:
-            _emit("updateInstallProgress", {"stage": "Downloading update package..."})
+            _emit("updateInstallProgress", {"stageKey": "downloading", "stage": _t("downloading")})
             if tmp_dir.exists():
                 shutil.rmtree(str(tmp_dir), ignore_errors=True)
             tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -456,19 +1051,18 @@ def install_update(download_url: str, sha256_url: str = "", target_version: str 
             actual_sha = _download_streaming(download_url, tar_path)
 
             if sha256_url:
-                _emit("updateInstallProgress", {"stage": "Verifying SHA-256 checksum..."})
+                _emit("updateInstallProgress", {"stageKey": "verifying", "stage": _t("verifying")})
                 sha_path = tmp_dir / "update.sha256"
                 _download_streaming(sha256_url, sha_path, max_bytes=4096)
                 expected_sha = sha_path.read_text(encoding="utf-8", errors="ignore").strip().split()[0].lower()
                 if len(expected_sha) == 64 and actual_sha.lower() != expected_sha:
                     raise ValueError("SHA-256 checksum mismatch!")
 
-            _emit("updateInstallProgress", {"stage": "Extracting update..."})
+            _emit("updateInstallProgress", {"stageKey": "extracting", "stage": _t("extracting")})
             extract_dir = tmp_dir / "extracted"
             extract_dir.mkdir(parents=True, exist_ok=True)
             with tarfile.open(str(tar_path), "r:gz") as tf:
                 for member in tf.getmembers():
-                    # Strict path-traversal & symlink guard
                     if member.islnk() or member.issym() or member.isdev():
                         continue
                     norm = os.path.normpath(member.name)
@@ -476,7 +1070,6 @@ def install_update(download_url: str, sha256_url: str = "", target_version: str 
                         raise ValueError(f"Unsafe archive entry: {member.name}")
                     tf.extract(member, path=str(extract_dir))
 
-            # Locate root directory inside tarball (contains qml/ and python/)
             src_root = extract_dir
             if not (src_root / "qml").is_dir():
                 subdirs = [d for d in extract_dir.iterdir() if d.is_dir() and (d / "qml").is_dir()]
@@ -487,7 +1080,6 @@ def install_update(download_url: str, sha256_url: str = "", target_version: str 
             if not (src_root / "qml" / "pages" / "ConversationPage.qml").is_file():
                 raise ValueError("Invalid update archive: missing qml/pages/ConversationPage.qml")
 
-            # Atomic swap into ~/.local/share/harbour-fishmessage/runtime/
             staging = USER_DATA_DIR / "runtime.new"
             backup = USER_DATA_DIR / "runtime.old"
             if staging.exists():
