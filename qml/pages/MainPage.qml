@@ -10,12 +10,23 @@ Page {
     property int selectedCount: 0
     property string statusBanner: ""
 
+    function _cloneMap(src) {
+        var out = {}
+        if (src) {
+            for (var k in src) {
+                if (src.hasOwnProperty(k)) out[k] = src[k]
+            }
+        }
+        return out
+    }
+
     function toggleSelection(idx) {
-        var m = Object.assign({}, selectedIndices)
-        if (m[idx]) {
-            delete m[idx]
+        var key = String(idx)
+        var m = _cloneMap(selectedIndices)
+        if (m[key]) {
+            delete m[key]
         } else {
-            m[idx] = true
+            m[key] = true
         }
         selectedIndices = m
         selectedCount = Object.keys(m).length
@@ -31,7 +42,7 @@ Page {
             return
         }
         for (var i = 0; i < c; i++) {
-            m[i] = true
+            m[String(i)] = true
         }
         selectedIndices = m
         selectedCount = c
@@ -118,6 +129,19 @@ Page {
         onTriggered: mainPage.statusBanner = ""
     }
 
+    Connections {
+        target: appWindow
+        onDedupeFinished: {
+            if (removedCount > 0) {
+                mainPage.statusBanner = appWindow.trFmt("removed_duplicates_toast", { count: removedCount })
+                bannerTimer.restart()
+            } else if (showNotification) {
+                mainPage.statusBanner = appWindow.tr("no_duplicates_found")
+                bannerTimer.restart()
+            }
+        }
+    }
+
     SilicaListView {
         id: threadList
         anchors {
@@ -136,6 +160,11 @@ Page {
                       ? appWindow.trFmt("update_available_menu", { ver: appWindow.latestVersion })
                       : appWindow.tr("updates_and_about")
                 onClicked: pageStack.push(appWindow.pageUrl("pages/UpdatePage.qml"))
+            }
+            MenuItem {
+                visible: groupModel.count > 0
+                text: appWindow.tr("remove_duplicates")
+                onClicked: appWindow.runFullDedupe(true)
             }
             MenuItem {
                 text: appWindow.tr("archived_messages")
@@ -182,7 +211,7 @@ Page {
             width: threadList.width
             height: Theme.itemSizeMedium + Theme.paddingSmall
 
-            property bool isSelected: !!mainPage.selectedIndices[index]
+            property bool isSelected: !!mainPage.selectedIndices[String(index)]
             property var cg: model.contactGroup
             property string remoteAddr: {
                 if (model.groups && model.groups.length > 0 && model.groups[0].remoteUids && model.groups[0].remoteUids.length > 0) {

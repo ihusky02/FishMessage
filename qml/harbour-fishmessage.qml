@@ -11,8 +11,16 @@ import "cover"
 ApplicationWindow {
     id: appWindow
 
-    property string appVersion: "0.2.0"
+    property string appVersion: "0.2.1"
     property string uiLang: I18n.detectLang(Qt.locale().name)
+
+    property var _deletedEventIds: ({})
+    property var _dedupeQueue: []
+    property bool _dedupeSweepNotify: false
+    property int _dedupeSweepRemoved: 0
+    property bool _dedupeBusy: false
+
+    signal dedupeFinished(int removedCount, bool showNotification)
 
     property bool updateAvailable: false
     property string latestVersion: ""
@@ -100,9 +108,78 @@ ApplicationWindow {
         manager: groupManager
 
         onCountChanged: appWindow.recalcUnread()
-        onContactGroupCreated: appWindow.recalcUnread()
-        onContactGroupChanged: appWindow.recalcUnread()
+        onContactGroupCreated: {
+            appWindow.recalcUnread()
+            if (group) appWindow.enqueueDedupeGroup(group)
+        }
+        onContactGroupChanged: {
+            appWindow.recalcUnread()
+            if (group) appWindow.enqueueDedupeGroup(group)
+        }
         onContactGroupRemoved: appWindow.recalcUnread()
+    }
+
+    // Lightweight background model used strictly on demand to auto-clean carrier-retransmitted duplicate SMS
+    CommConversationModel {
+        id: bgDedupeModel
+        useBackgroundThread: true
+        limit: 50
+        onModelReady: {
+            if (contactGroup) {
+                bgDedupeStepTimer.restart()
+            }
+        }
+        onRowsInserted: {
+            if (contactGroup) {
+                bgDedupeStepTimer.restart()
+            }
+        }
+    }
+
+    // Lightweight invisible role reader for bgDedupeModel (destroyed when contactGroup === null)
+    Item {
+        visible: false
+        width: 0
+        height: 0
+        Repeater {
+            id: bgDedupeRepeater
+            model: bgDedupeModel
+            delegate: Item {
+                property int evId: model.eventId
+                property int evType: model.eventType
+                property int evDir: model.direction
+                property var evStart: model.startTime
+                property string evRemote: model.remoteUid ? String(model.remoteUid) : ""
+                property string evText: model.freeText ? String(model.freeText) : ""
+                property bool evHasParts: !!(model.messageParts && model.messageParts.length > 0)
+            }
+        }
+    }
+
+    Timer {
+        id: bgDedupeStepTimer
+        interval: 120
+        repeat: false
+        onTriggered: appWindow._processCurrentDedupeGroup()
+    }
+
+    Timer {
+        id: bgDedupeTimeoutTimer
+        interval: 2500
+        repeat: false
+        onTriggered: {
+            if (appWindow._dedupeBusy) {
+                appWindow._processCurrentDedupeGroup()
+            }
+        }
+    }
+
+    Timer {
+        id: startupDedupeTimer
+        interval: 2500
+        running: true
+        repeat: false
+        onTriggered: appWindow.runFullDedupe(false)
     }
 
     MmsHelper {
@@ -315,6 +392,166 @@ ApplicationWindow {
             "localUid": localUid,
             "remoteUid": remoteUid
         })
+    }
+
+    function _normalizePhone(num) {
+        var s = String(num || "").trim()
+        if (s.length === 0) return ""
+        // Keep alphanumeric sender IDs (e.g. "Apple", "VeloBank") lowercased as-is
+        if (/[a-zA-Z]/.test(s)) return s.toLowerCase()
+        var digits = s.replace(/[^\d+]/g, "")
+        if (digits.indexOf("00") === 0) digits = "+" + digits.slice(2)
+        return digits
+    }
+
+    // Native libcommhistory SMS deduplicator:
+    // Removes carrier-retransmitted inbound SMS duplicates (same SMSC startTime within 2s, or
+    // identical long >=40-char inbound SMS repeated within 10 minutes) while keeping the earliest copy.
+    function dedupeBgRepeaterEvents() {
+        var total = bgDedupeRepeater.count
+        if (total < 2) return 0
+
+        var inboundSms = []
+        for (var i = 0; i < total; i++) {
+            var it = bgDedupeRepeater.itemAt(i)
+            if (!it) continue
+            var eid = it.evId || 0
+            if (eid <= 0 || _deletedEventIds[String(eid)]) continue
+            if (it.evType !== CommHistory.SMSEvent) continue
+            if (it.evDir !== CommHistory.Inbound) continue
+            if (it.evHasParts) continue
+            var txt = String(it.evText || "")
+            if (txt.trim().length === 0) continue
+            var stSec = 0
+            try {
+                if (it.evStart && it.evStart.getTime) {
+                    stSec = Math.floor(it.evStart.getTime() / 1000)
+                }
+            } catch (e3) {}
+            inboundSms.push({
+                id: eid,
+                remote: _normalizePhone(it.evRemote),
+                text: txt,
+                trimmedLen: txt.trim().length,
+                startSec: stSec
+            })
+        }
+
+        if (inboundSms.length < 2) return 0
+
+        // Sort oldest-first by event ID so we always keep the original first message
+        inboundSms.sort(function(a, b) { return a.id - b.id })
+
+        var keptByKey = {}
+        var toDelete = []
+        for (var j = 0; j < inboundSms.length; j++) {
+            var cur = inboundSms[j]
+            var key = cur.remote + "\n" + cur.text
+            var prevList = keptByKey[key]
+            var isDup = false
+            if (prevList) {
+                for (var k = prevList.length - 1; k >= 0; k--) {
+                    var prev = prevList[k]
+                    var diffSec = Math.abs(cur.startSec - prev.startSec)
+                    // Rule A: exact SMSC retransmission (same startTime within <= 2s)
+                    if (diffSec <= 2) {
+                        isDup = true
+                        break
+                    }
+                    // Rule B: automated gateway retry burst (identical >=40-char SMS repeated within 10 min)
+                    var burstDiffSec = Math.abs(cur.startSec - (prev.lastSeenSec !== undefined ? prev.lastSeenSec : prev.startSec))
+                    if (cur.trimmedLen >= 40 && burstDiffSec <= 600) {
+                        prev.lastSeenSec = cur.startSec
+                        isDup = true
+                        break
+                    }
+                }
+            }
+            if (isDup) {
+                toDelete.push(cur.id)
+            } else {
+                if (!prevList) keptByKey[key] = [cur]
+                else prevList.push(cur)
+            }
+        }
+
+        var removed = 0
+        for (var d = 0; d < toDelete.length; d++) {
+            var delId = toDelete[d]
+            _deletedEventIds[String(delId)] = true
+            try {
+                bgDedupeModel.deleteEvent(delId)
+                removed++
+            } catch (e4) {
+                console.warn("FishMessage dedupe deleteEvent failed:", delId, e4)
+            }
+        }
+        return removed
+    }
+
+    function enqueueDedupeGroup(cg) {
+        if (!cg) return
+        if (_dedupeQueue.indexOf(cg) >= 0) return
+        _dedupeQueue.push(cg)
+        if (!_dedupeBusy) {
+            _startNextDedupeGroup()
+        }
+    }
+
+    function runFullDedupe(showNotification) {
+        _dedupeSweepNotify = _dedupeSweepNotify || !!showNotification
+        var c = groupModel.count
+        if (c === 0) {
+            if (_dedupeSweepNotify) {
+                var notify = _dedupeSweepNotify
+                _dedupeSweepNotify = false
+                dedupeFinished(0, notify)
+            }
+            return
+        }
+        for (var i = 0; i < c; i++) {
+            var cg = groupModel.at(i)
+            if (cg && _dedupeQueue.indexOf(cg) < 0) {
+                _dedupeQueue.push(cg)
+            }
+        }
+        if (!_dedupeBusy) {
+            _dedupeSweepRemoved = 0
+            _startNextDedupeGroup()
+        }
+    }
+
+    function _startNextDedupeGroup() {
+        bgDedupeStepTimer.stop()
+        bgDedupeTimeoutTimer.stop()
+        if (_dedupeQueue.length === 0) {
+            _dedupeBusy = false
+            bgDedupeModel.contactGroup = null
+            if (_dedupeSweepNotify || _dedupeSweepRemoved > 0) {
+                var totalRemoved = _dedupeSweepRemoved
+                var shouldNotify = _dedupeSweepNotify
+                _dedupeSweepRemoved = 0
+                _dedupeSweepNotify = false
+                dedupeFinished(totalRemoved, shouldNotify)
+            }
+            return
+        }
+        _dedupeBusy = true
+        var nextGroup = _dedupeQueue.shift()
+        bgDedupeModel.contactGroup = null
+        bgDedupeModel.contactGroup = nextGroup
+        bgDedupeTimeoutTimer.restart()
+    }
+
+    function _processCurrentDedupeGroup() {
+        bgDedupeStepTimer.stop()
+        bgDedupeTimeoutTimer.stop()
+        if (bgDedupeModel.contactGroup) {
+            var n = dedupeBgRepeaterEvents()
+            _dedupeSweepRemoved += n
+        }
+        bgDedupeModel.contactGroup = null
+        _startNextDedupeGroup()
     }
 
     function formatShortTime(dt) {

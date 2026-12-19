@@ -30,12 +30,68 @@ Page {
         useBackgroundThread: true
         contactGroup: convPage.contactGroup
         limit: convPage.messageLimit
+        onModelReady: convDedupeTimer.restart()
+        onRowsInserted: convDedupeTimer.restart()
+    }
+
+    // Lightweight role reader for selectAllLoaded() (convModel.event(i) is an opaque C++ value type in Qt 5.6 QML)
+    Item {
+        visible: false
+        width: 0
+        height: 0
+        Repeater {
+            id: convRoleReader
+            model: convModel
+            delegate: Item {
+                property int evId: model.eventId
+                property int evDir: model.direction
+                property var evStart: model.startTime
+                property string evText: model.freeText ? String(model.freeText) : ""
+                property string evSubject: model.subject ? String(model.subject) : ""
+                property string evRemote: model.remoteUid ? String(model.remoteUid) : ""
+                property var evParts: model.messageParts ? model.messageParts : []
+            }
+        }
+    }
+
+    Timer {
+        id: convDedupeTimer
+        interval: 200
+        repeat: false
+        onTriggered: {
+            if (contactGroup) {
+                appWindow.enqueueDedupeGroup(contactGroup)
+            }
+        }
+    }
+
+    function _markConversationRead() {
+        if (contactGroup && Qt.application.active && convPage.status === PageStatus.Active) {
+            try { contactGroup.markAsRead() } catch (e) {}
+        }
+    }
+
+    onStatusChanged: {
+        if (status === PageStatus.Active) {
+            _markConversationRead()
+        }
+    }
+
+    Connections {
+        target: Qt.application
+        onActiveChanged: convPage._markConversationRead()
+    }
+
+    Connections {
+        target: convPage.contactGroup
+        onUnreadMessagesChanged: convPage._markConversationRead()
     }
 
     Component.onCompleted: {
         if (contactGroup) {
             try { contactGroup.markAsRead() } catch (e) {}
         }
+        convDedupeTimer.restart()
     }
 
     Component.onDestruction: {
@@ -70,9 +126,19 @@ Page {
         return out
     }
 
+    function _cloneMap(src) {
+        var out = {}
+        if (src) {
+            for (var k in src) {
+                if (src.hasOwnProperty(k)) out[k] = src[k]
+            }
+        }
+        return out
+    }
+
     function toggleSelectEvent(evId, direction, startTime, freeText, subject, remote, parts) {
         var key = String(evId)
-        var m = Object.assign({}, selectedMap)
+        var m = _cloneMap(selectedMap)
         if (m[key]) {
             delete m[key]
         } else {
@@ -95,7 +161,7 @@ Page {
     }
 
     function selectAllLoaded() {
-        var total = convModel.rowCount()
+        var total = convRoleReader.count
         if (total <= 0) return
         if (selectedCount >= total) {
             selectedMap = ({})
@@ -104,17 +170,17 @@ Page {
         }
         var m = {}
         for (var i = 0; i < total; i++) {
-            var ev = convModel.event(i)
-            if (!ev) continue
-            var key = String(ev.id)
+            var it = convRoleReader.itemAt(i)
+            if (!it || !it.evId) continue
+            var key = String(it.evId)
             m[key] = {
-                "eventId": ev.id,
-                "direction": (ev.direction === CommHistory.Outbound) ? "sent" : "received",
-                "startTime": appWindow.formatFullTime(ev.startTime),
-                "freeText": String(ev.freeText || ""),
-                "subject": String(ev.subject || ""),
-                "remoteUid": String(ev.remoteUid || convPage.remoteUid || ""),
-                "attachments": _extractAttachments(ev.messageParts)
+                "eventId": it.evId,
+                "direction": (it.evDir === CommHistory.Outbound) ? "sent" : "received",
+                "startTime": appWindow.formatFullTime(it.evStart),
+                "freeText": it.evText,
+                "subject": it.evSubject,
+                "remoteUid": it.evRemote || convPage.remoteUid || "",
+                "attachments": _extractAttachments(it.evParts)
             }
         }
         selectedMap = m

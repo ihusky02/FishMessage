@@ -260,7 +260,7 @@ def get_current_version() -> str:
     if v_sys:
         return v_sys
     v_local = _read_version_file(Path(__file__).resolve().parent.parent / "VERSION")
-    return v_local or "0.2.0"
+    return v_local or "0.2.1"
 
 
 def _human_size(n: int) -> str:

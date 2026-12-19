@@ -18,6 +18,7 @@
 ### Key Features
 - **Automatic system-language interface:** Automatically adapts the entire UI and backend status messages to your active Sailfish OS system language (`en`, `pl`, `de`, `fr`, `es`, `it`, `cs`, `fi`, `sv`, `nl`, with English fallback).
 - **Multi-select messages & conversations:** Long-press any message (or use the pulley menu) to select as many individual SMS/MMS messages or entire threads as you want, then **delete** them in one action (with 5-second Remorse undo) or **archive** them locally.
+- **Automatic duplicate SMS cleanup:** Automatically detects and removes carrier-retransmitted inbound duplicate SMS messages (and automated retry bursts) via native `libcommhistory` C++ APIs, with a manual **Remove duplicate SMS** action in the pulley menu.
 - **Local archiving (copy or archive & remove):** Saves selected messages—including copied MMS attachments—into `~/.local/share/harbour-fishmessage/archive/` as clean JSON + standalone offline HTML, browsable right inside **FishMessage → Archived messages**.
 - **Inline paperclip (`📎`) safe MMS photo & file pickers (up to 10 MB):** Tap the paperclip icon directly inside the text input bar to browse **all photos** across safe user folders (`Pictures`, `Screenshots`, `Camera`, `Downloads`, `Documents`, `android_storage`, SD card) with category filter chips, or pick any other file from a strictly sandboxed **user-folder-only file browser** that never exposes system directories or hidden dotfiles (max **10 MB**).
 - **Optimized for low RAM usage:**
