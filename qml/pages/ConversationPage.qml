@@ -194,6 +194,95 @@ Page {
         selectedCount = 0
     }
 
+    function extractOtpPreview(text) {
+        if (!text) return ""
+        var s = String(text)
+        var gm = s.match(/\bG-([0-9]{4,8})\b/)
+        if (gm && gm[1]) return gm[1]
+        if (!/(kod|code|weryfik|verif|otp|pin|2fa|logow|potwierdz|jednoraz|security|haslo|hasło|auth|token|passcode|login|google|bank|blik|autoryz)/i.test(s)) {
+            return ""
+        }
+        var clean = s.replace(/https?:\/\/\S+/g, " ").replace(/\+[0-9][0-9\s-]{7,}/g, " ")
+        var m = clean.match(/(?:^|[^0-9A-Za-z])([0-9]{6})(?:[^0-9A-Za-z]|$)/)
+        if (m && m[1]) return m[1]
+        var m2 = clean.match(/(?:^|[^0-9A-Za-z])([0-9]{4,8})(?:[^0-9A-Za-z]|$)/)
+        return (m2 && m2[1]) ? m2[1] : ""
+    }
+
+    function sendOtpToTechWeb(code) {
+        if (!code || !/^[0-9]{4,8}$/.test(code)) return
+        var sender = convPage.conversationTitle || convPage.remoteUid || "SMS"
+        appWindow.callBackend("publish_otp_handoff", [code, sender], function(res) {
+            if (res && res.ok) {
+                showToast("Tech-Web OTP: " + res.code)
+            }
+        })
+    }
+
+    function extractCalendarPreview(text) {
+        if (!text) return ""
+        var s = String(text)
+        var clean = s.replace(/https?:\/\/\S+/g, " ")
+        var dateM = clean.match(/\b(20[2-9]\d-[01]\d-[0-3]\d|[0-3]?\d[./-][01]?\d(?:[./-](?:20[2-9]\d|\d{2}))?)\b/)
+        var relM = clean.match(/\b(pojutrze|jutro|tomorrow|dziś|dzisiaj|today|poniedziałek|wtorek|środ[aę]|czwartek|piątek|sobot[aę]|niedziel[aę]|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i)
+        var timeM = clean.match(/(?:(?:godz\.?|o|at)\s*)?\b([01]?\d|2[0-3]):([0-5]\d)\b/i)
+        var kwM = clean.match(/\b(wizyt\w*|spotkan\w*|rezerwacj\w*|termin\w*|lot\b|poci[aą]g\w*|lekarz\w*|dentyst\w*|stomatolog\w*|odbi[oó]r\w*|kurier\w*|paczk\w*|appointment|meeting|booking|reservation|flight|doctor|dentist|delivery)\b/i)
+
+        if (!dateM && !timeM && !(relM && kwM)) return ""
+        // Avoid matching plain OTP SMS that only mention a year or short code
+        if (!kwM && !(dateM && timeM) && !(relM && timeM)) return ""
+
+        var parts = []
+        if (dateM && dateM[1]) parts.push(dateM[1])
+        else if (relM && relM[1]) parts.push(relM[1])
+        if (timeM && timeM[1] !== undefined) parts.push(timeM[1] + ":" + timeM[2])
+        return parts.join(", ")
+    }
+
+    function sendMessageToCalendar(text, phone) {
+        var sender = convPage.conversationTitle || convPage.remoteUid || "SMS"
+        var ph = phone || convPage.remoteUid || ""
+        appWindow.callBackend("send_sms_to_calendar", [String(text || ""), sender, ph], function(res) {
+            if (res && res.ok) {
+                if (res.transport === "dbus") {
+                    showToast(appWindow.tr("cal_sent_toast"))
+                } else {
+                    showToast(appWindow.tr("cal_inbox_toast"))
+                }
+            } else {
+                showToast(appWindow.tr("cal_send_failed"))
+            }
+        })
+    }
+
+    function sendIcsToCalendar(filePath) {
+        if (!filePath) return
+        appWindow.callBackend("send_ics_to_calendar", [String(filePath)], function(res) {
+            if (res && res.ok) {
+                showToast(res.transport === "dbus" ? appWindow.tr("cal_sent_toast") : appWindow.tr("cal_inbox_toast"))
+            } else {
+                showToast(appWindow.tr("cal_send_failed"))
+            }
+        })
+    }
+
+    function sendSelectedMessageToCalendar() {
+        var keys = Object.keys(selectedMap)
+        if (keys.length !== 1) return
+        var obj = selectedMap[keys[0]]
+        exitSelection()
+        if (!obj) return
+        var parts = obj.parts || []
+        for (var i = 0; i < parts.length; i++) {
+            var p = parts[i]
+            if (p && p.path && (/\.ics$/i.test(String(p.path)) || String(p.contentType || "").indexOf("text/calendar") >= 0)) {
+                sendIcsToCalendar(p.path)
+                return
+            }
+        }
+        sendMessageToCalendar(obj.text || obj.subject || "", obj.remoteUid || convPage.remoteUid || "")
+    }
+
     function deleteSelectedMessages() {
         var keys = Object.keys(selectedMap)
         if (keys.length === 0) return
@@ -299,7 +388,11 @@ Page {
                 showToast(appWindow.tr("mms_send_failed"))
             }
         } else {
-            ok = appWindow.sendSms(localUid, remoteUid, txt)
+            var gid = -1
+            if (contactGroup && contactGroup.groups && contactGroup.groups.length > 0 && contactGroup.groups[0].id !== undefined) {
+                gid = contactGroup.groups[0].id
+            }
+            ok = appWindow.sendSms(localUid, remoteUid, txt, gid)
             if (ok) {
                 messageInput.text = ""
             } else {
@@ -468,6 +561,7 @@ Page {
                                     property string pth: modelData && modelData.path ? String(modelData.path) : ""
                                     property bool showPart: pth.length > 0 && ct.indexOf("smil") < 0 && ct.indexOf("text/plain") !== 0
                                     property bool isImg: ct.indexOf("image/") === 0
+                                    property bool isIcs: ct.indexOf("text/calendar") >= 0 || /\.ics$/i.test(pth)
 
                                     visible: showPart
                                     width: innerCol.width
@@ -487,14 +581,24 @@ Page {
                                         sourceSize.height: 360
                                     }
 
-                                    Label {
+                                    BackgroundItem {
                                         id: fileLbl
                                         visible: !isImg && showPart
                                         width: parent.width
-                                        text: "📎 " + pth.split("/").pop()
-                                        font.pixelSize: Theme.fontSizeSmall
-                                        color: Theme.highlightColor
-                                        wrapMode: Text.Wrap
+                                        height: fileLblText.implicitHeight + Theme.paddingSmall
+                                        enabled: isIcs && !convPage.selectionMode
+                                        onClicked: if (isIcs) convPage.sendIcsToCalendar(pth)
+
+                                        Label {
+                                            id: fileLblText
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width
+                                            text: (isIcs ? "📅 " : "📎 ") + pth.split("/").pop()
+                                                  + (isIcs ? (" • " + appWindow.tr("cal_open_ics")) : "")
+                                            font.pixelSize: Theme.fontSizeSmall
+                                            color: isIcs ? "#2ee59d" : Theme.highlightColor
+                                            wrapMode: Text.Wrap
+                                        }
                                     }
                                 }
                             }
@@ -506,6 +610,70 @@ Page {
                                 font.pixelSize: Theme.fontSizeSmall
                                 color: Theme.primaryColor
                                 wrapMode: Text.Wrap
+                            }
+
+                            BackgroundItem {
+                                property string otpCode: (!bubbleWrap.isOutbound && !convPage.selectionMode && model.freeText)
+                                                         ? convPage.extractOtpPreview(model.freeText)
+                                                         : ""
+                                visible: otpCode.length >= 4
+                                width: parent.width
+                                height: visible ? (Theme.itemSizeExtraSmall * 0.85) : 0
+                                onClicked: convPage.sendOtpToTechWeb(otpCode)
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: Theme.paddingSmall
+                                    color: parent.highlighted
+                                           ? Theme.rgba("#00e5ff", 0.34)
+                                           : Theme.rgba("#00e5ff", 0.16)
+                                    border.width: 1
+                                    border.color: Theme.rgba("#00e5ff", 0.55)
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: "Tech-Web: " + parent.parent.otpCode
+                                        font.pixelSize: Theme.fontSizeExtraSmall
+                                        font.bold: true
+                                        color: "#00e5ff"
+                                    }
+                                }
+                            }
+
+                            BackgroundItem {
+                                property string calHint: (!convPage.selectionMode && model.freeText)
+                                                         ? convPage.extractCalendarPreview(model.freeText)
+                                                         : ""
+                                visible: calHint.length > 0
+                                width: parent.width
+                                height: visible ? (Theme.itemSizeExtraSmall * 0.85) : 0
+                                onClicked: convPage.sendMessageToCalendar(model.freeText, model.remoteUid)
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: Theme.paddingSmall
+                                    color: parent.highlighted
+                                           ? Theme.rgba("#2ee59d", 0.30)
+                                           : Theme.rgba("#2ee59d", 0.14)
+                                    border.width: 1
+                                    border.color: Theme.rgba("#2ee59d", 0.50)
+
+                                    Label {
+                                        anchors {
+                                            verticalCenter: parent.verticalCenter
+                                            left: parent.left
+                                            right: parent.right
+                                            leftMargin: Theme.paddingSmall
+                                            rightMargin: Theme.paddingSmall
+                                        }
+                                        horizontalAlignment: Text.AlignHCenter
+                                        truncationMode: TruncationMode.Fade
+                                        text: "📅 " + appWindow.tr("cal_add_pill") + " (" + parent.parent.calHint + ")"
+                                        font.pixelSize: Theme.fontSizeExtraSmall
+                                        font.bold: true
+                                        color: "#2ee59d"
+                                    }
+                                }
                             }
 
                             Label {
@@ -571,6 +739,12 @@ Page {
                 IconButton {
                     icon.source: "image://theme/icon-m-acknowledge"
                     onClicked: convPage.selectAllLoaded()
+                }
+
+                IconButton {
+                    enabled: convPage.selectedCount === 1
+                    icon.source: "image://theme/icon-m-date"
+                    onClicked: convPage.sendSelectedMessageToCalendar()
                 }
 
                 IconButton {

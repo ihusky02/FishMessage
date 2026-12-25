@@ -25,6 +25,7 @@ import mimetypes
 import os
 import re
 import shutil
+import subprocess
 import tarfile
 import threading
 import time
@@ -38,10 +39,12 @@ try:
 except ImportError:
     pyotherside = None
 
-GITHUB_REPO = "ihusky02/FishMessage"
-GITHUB_API_LATEST = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_REPO_STABLE = "ihusky02/FishMessage"
+GITHUB_REPO_ALPHA = "ihusky02/FishMessage-alpha"
+GITHUB_REPO = GITHUB_REPO_STABLE
 ALLOWED_DL_PREFIXES = (
-    f"https://github.com/{GITHUB_REPO}/",
+    f"https://github.com/{GITHUB_REPO_STABLE}/",
+    f"https://github.com/{GITHUB_REPO_ALPHA}/",
     "https://objects.githubusercontent.com/",
     "https://release-assets.githubusercontent.com/",
 )
@@ -50,6 +53,9 @@ USER_DATA_DIR = Path.home() / ".local" / "share" / "harbour-fishmessage"
 ARCHIVE_DIR = USER_DATA_DIR / "archive"
 RUNTIME_DIR = USER_DATA_DIR / "runtime"
 UPDATE_META_FILE = USER_DATA_DIR / "update_check.json"
+UPDATE_CHANNEL_FILE = USER_DATA_DIR / "update_channel"
+OTP_HANDOFF_FILE = USER_DATA_DIR / "otp_handoff.json"
+OTP_TTL_SECONDS = 120
 SYS_APP_DIR = Path("/usr/share/harbour-fishmessage")
 
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB maximum attachment size
@@ -235,12 +241,41 @@ def _clean_path(url_or_path: str) -> str:
     return s
 
 
-def _parse_ver(v: str) -> Tuple[int, int, int]:
+def _parse_ver(v: str) -> Tuple[int, int, int, int, int]:
     s = (v or "").strip().lstrip("vV")
-    nums = [int(x) for x in re.findall(r"\d+", s)[:3]]
+    main_part, _, pre_part = s.partition("-")
+    nums = [int(x) for x in re.findall(r"\d+", main_part)[:3]]
     while len(nums) < 3:
         nums.append(0)
-    return (nums[0], nums[1], nums[2])
+    if pre_part:
+        pre_nums = [int(x) for x in re.findall(r"\d+", pre_part)]
+        return (nums[0], nums[1], nums[2], 0, pre_nums[0] if pre_nums else 0)
+    return (nums[0], nums[1], nums[2], 1, 0)
+
+
+def get_update_channel() -> Dict[str, str]:
+    ch = "alpha" if "-alpha" in get_current_version().lower() else "stable"
+    try:
+        if UPDATE_CHANNEL_FILE.is_file():
+            raw = UPDATE_CHANNEL_FILE.read_text(encoding="utf-8", errors="ignore").strip().lower()
+            if raw in ("stable", "alpha"):
+                ch = raw
+    except OSError:
+        pass
+    repo = GITHUB_REPO_ALPHA if ch == "alpha" else GITHUB_REPO_STABLE
+    return {"channel": ch, "repo": repo}
+
+
+def set_update_channel(channel: str) -> Dict[str, str]:
+    ch = "alpha" if str(channel or "").strip().lower() == "alpha" else "stable"
+    USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    UPDATE_CHANNEL_FILE.write_text(ch + "\n", encoding="utf-8")
+    try:
+        if UPDATE_META_FILE.is_file():
+            UPDATE_META_FILE.unlink()
+    except OSError:
+        pass
+    return get_update_channel()
 
 
 def _read_version_file(p: Path) -> str:
@@ -949,19 +984,32 @@ def check_update(force: bool = True) -> None:
 
     def _worker() -> None:
         cur = get_current_version()
+        ch_info = get_update_channel()
+        repo = ch_info["repo"]
+        channel = ch_info["channel"]
+        api_url = (
+            f"https://api.github.com/repos/{repo}/releases?per_page=5"
+            if channel == "alpha"
+            else f"https://api.github.com/repos/{repo}/releases/latest"
+        )
         try:
             req = urllib.request.Request(
-                GITHUB_API_LATEST,
+                api_url,
                 headers={
                     "Accept": "application/vnd.github+json",
                     "User-Agent": f"FishMessage/{cur}",
                 },
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+                raw_data = json.loads(resp.read(131072).decode("utf-8", errors="replace"))
+            if isinstance(raw_data, list):
+                valid = [r for r in raw_data if isinstance(r, dict) and not r.get("draft")]
+                data = valid[0] if valid else {}
+            else:
+                data = raw_data if isinstance(raw_data, dict) else {}
             tag = str(data.get("tag_name") or "").strip()
             notes = str(data.get("body") or "").strip()[:1200]
-            html_url = str(data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases")
+            html_url = str(data.get("html_url") or f"https://github.com/{repo}/releases")
             dl_url = ""
             sha_url = ""
             for asset in data.get("assets") or []:
@@ -984,6 +1032,8 @@ def check_update(force: bool = True) -> None:
                 "downloadUrl": dl_url,
                 "sha256Url": sha_url,
                 "htmlUrl": html_url,
+                "channel": channel,
+                "repo": repo,
                 "error": "",
             })
         except urllib.error.HTTPError as exc:
@@ -996,7 +1046,9 @@ def check_update(force: bool = True) -> None:
                 "notes": "",
                 "downloadUrl": "",
                 "sha256Url": "",
-                "htmlUrl": f"https://github.com/{GITHUB_REPO}/releases",
+                "htmlUrl": f"https://github.com/{repo}/releases",
+                "channel": channel,
+                "repo": repo,
                 "error": f"GitHub HTTP {exc.code}",
             })
         except Exception as exc:
@@ -1009,7 +1061,9 @@ def check_update(force: bool = True) -> None:
                 "notes": "",
                 "downloadUrl": "",
                 "sha256Url": "",
-                "htmlUrl": f"https://github.com/{GITHUB_REPO}/releases",
+                "htmlUrl": f"https://github.com/{repo}/releases",
+                "channel": channel,
+                "repo": repo,
                 "error": str(exc),
             })
 
@@ -1114,3 +1168,449 @@ def install_update(download_url: str, sha256_url: str = "", target_version: str 
             })
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+# ============================================================================
+# Hardened SMS OTP Handoff -> Tech-Web (strict ^[0-9]{4,8}$ allowlist, 0600, TTL)
+# ============================================================================
+
+_OTP_STRICT_RE = re.compile(r"^[0-9]{4,8}$")
+_OTP_G_PREFIX_RE = re.compile(r"\bG-([0-9]{4,8})\b")
+_OTP_KEYWORDS_RE = re.compile(
+    r"(?:kod|code|weryfik|verif|otp|pin|2fa|logow|potwierdz|jednoraz|"
+    r"security|has[lł]o|auth|token|passcode|sign[\s-]?in|login|google|bank|blik|autoryz)",
+    re.IGNORECASE,
+)
+_OTP_TOKEN_RE = re.compile(r"(?:^|[\s:.,(\-])([0-9]{4,8})(?=$|[\s.,!?)\-])")
+_OTP_SENDER_STRIP_RE = re.compile(r"[^A-Za-z0-9 ._-]+")
+
+
+def extract_otp_code(text: str) -> str:
+    """Extract a strictly numeric 4-8 digit OTP code from verification SMS text."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = text.strip()
+    if not cleaned or len(cleaned) > 2000:
+        return ""
+    if _OTP_STRICT_RE.fullmatch(cleaned):
+        return cleaned
+
+    # Explicit Google format: G-123456
+    gm = _OTP_G_PREFIX_RE.search(cleaned)
+    if gm and _OTP_STRICT_RE.fullmatch(gm.group(1)):
+        return gm.group(1)
+
+    if not _OTP_KEYWORDS_RE.search(cleaned):
+        return ""
+
+    # Strip URLs and international phone numbers before scanning numeric tokens
+    scrubbed = re.sub(r"https?://\S+", " ", cleaned)
+    scrubbed = re.sub(r"\+[0-9][0-9\s-]{7,}", " ", scrubbed)
+    candidates = _OTP_TOKEN_RE.findall(scrubbed)
+    if not candidates:
+        return ""
+
+    # Prefer 6-digit OTPs, then 5/7/8/4-digit, deprioritizing calendar years (1900-2099)
+    def _rank(tok: str) -> Tuple[int, int]:
+        is_year = len(tok) == 4 and 1900 <= int(tok) <= 2099
+        pref = 0 if len(tok) == 6 else (1 if len(tok) in (5, 7, 8) else 2)
+        return (1 if is_year else 0, pref)
+
+    candidates.sort(key=_rank)
+    best = candidates[0]
+    return best if _OTP_STRICT_RE.fullmatch(best) else ""
+
+
+def publish_otp_handoff(raw_text_or_code: str, sender: str = "") -> Dict[str, Any]:
+    """Validate and atomically publish a single-use numeric OTP (0600, TTL 120s) for Tech-Web."""
+    code = extract_otp_code(str(raw_text_or_code or ""))
+    if not _OTP_STRICT_RE.fullmatch(code):
+        return {"ok": False, "error": "no_valid_otp"}
+
+    safe_sender = _OTP_SENDER_STRIP_RE.sub("", str(sender or "")).strip()[:24] or "SMS"
+    USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if os.path.islink(str(OTP_HANDOFF_FILE)):
+        return {"ok": False, "error": "unsafe_symlink"}
+
+    payload = {
+        "v": 1,
+        "code": code,
+        "sender": safe_sender,
+        "ts": int(time.time()),
+        "ttl": OTP_TTL_SECONDS,
+    }
+    raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    tmp_path = USER_DATA_DIR / f".otp_handoff.{os.getpid()}.tmp"
+    try:
+        if os.path.islink(str(tmp_path)):
+            os.unlink(str(tmp_path))
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, raw_bytes)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.chmod(str(tmp_path), 0o600)
+        os.replace(str(tmp_path), str(OTP_HANDOFF_FILE))
+    except OSError as exc:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        return {"ok": False, "error": str(exc)}
+
+    return {"ok": True, "code": code, "sender": safe_sender, "ttl": OTP_TTL_SECONDS}
+
+
+# ============================================================================
+# 6. Secure E2EE Group Chats (AES-256-GCM + HKDF-SHA256)
+# ============================================================================
+
+def _sg():
+    import secure_groups
+    return secure_groups
+
+
+def list_secure_groups() -> List[Dict[str, Any]]:
+    return _sg().list_secure_groups()
+
+
+def create_secure_group(name: str, members: Any, transport_mode: str = "sms") -> Dict[str, Any]:
+    return _sg().create_secure_group(name, members, transport_mode)
+
+
+def get_secure_group_detail(group_id: str) -> Dict[str, Any]:
+    return _sg().get_secure_group_detail(group_id)
+
+
+def encrypt_secure_group_message(group_id: str, plaintext: str) -> Dict[str, Any]:
+    return _sg().encrypt_secure_group_message(group_id, plaintext)
+
+
+def ingest_secure_group_envelope(raw_text: str, sender_label: str = "") -> Dict[str, Any]:
+    return _sg().ingest_secure_group_envelope(raw_text, sender_label)
+
+
+def export_secure_group_invite(group_id: str) -> Dict[str, Any]:
+    return _sg().export_secure_group_invite(group_id)
+
+
+def join_secure_group_invite(invite_token: str) -> Dict[str, Any]:
+    return _sg().join_secure_group_invite(invite_token)
+
+
+def rotate_secure_group_key(group_id: str) -> Dict[str, Any]:
+    return _sg().rotate_secure_group_key(group_id)
+
+
+def set_secure_group_transport(group_id: str, mode: str) -> Dict[str, Any]:
+    return _sg().set_secure_group_transport(group_id, mode)
+
+
+def delete_secure_group(group_id: str) -> Dict[str, Any]:
+    return _sg().delete_secure_group(group_id)
+
+
+# ============================================================================
+# 7. Tech-Calendar Integration (TechSuite Universal Intent calendar.draft_event v1)
+# ============================================================================
+
+CALENDAR_INBOX_DIR = Path.home() / "Documents" / ".techsuite"
+CALENDAR_INBOX_FILE = CALENDAR_INBOX_DIR / "calendar_draft.json"
+CALENDAR_INBOX_TTL = 300
+
+_CAL_ISO_DATE_RE = re.compile(r"\b(20[2-9]\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
+_CAL_EU_DATE_RE = re.compile(r"\b(0?[1-9]|[12]\d|3[01])[./-](0?[1-9]|1[0-2])(?:[./-](20[2-9]\d|\d{2}))?\b")
+_CAL_TIME_RANGE_RE = re.compile(
+    r"(?:(?:godz\.?|o|at)\s*)?\b([01]?\d|2[0-3])[:.]([0-5]\d)\s*(?:[-–—]|do|to)\s*([01]?\d|2[0-3])[:.]([0-5]\d)\b",
+    re.IGNORECASE,
+)
+_CAL_TIME_SINGLE_RE = re.compile(
+    r"(?:(?:godz\.?|o|at)\s*)?\b([01]?\d|2[0-3]):([0-5]\d)\b|\b(?:godz\.?|o|at)\s+([01]?\d|2[0-3])(?:[.:]([0-5]\d))?\b",
+    re.IGNORECASE,
+)
+_CAL_URL_RE = re.compile(r"https?://[^\s<>\"')]+", re.IGNORECASE)
+_CAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+
+_CAL_RELATIVE_DAYS = (
+    (re.compile(r"\bpojutrze\b", re.IGNORECASE), 2),
+    (re.compile(r"\b(?:jutro|tomorrow)\b", re.IGNORECASE), 1),
+    (re.compile(r"\b(?:dzis|dziś|dzisiaj|today)\b", re.IGNORECASE), 0),
+)
+
+_CAL_WEEKDAYS = (
+    (re.compile(r"\b(?:poniedzia[lł]ek|monday)\b", re.IGNORECASE), 0),
+    (re.compile(r"\b(?:wtorek|tuesday)\b", re.IGNORECASE), 1),
+    (re.compile(r"\b(?:[sś]rod[aę]|wednesday)\b", re.IGNORECASE), 2),
+    (re.compile(r"\b(?:czwartek|thursday)\b", re.IGNORECASE), 3),
+    (re.compile(r"\b(?:pi[aą]tek|friday)\b", re.IGNORECASE), 4),
+    (re.compile(r"\b(?:sobot[aę]|saturday)\b", re.IGNORECASE), 5),
+    (re.compile(r"\b(?:niedziel[aę]|sunday)\b", re.IGNORECASE), 6),
+)
+
+_CAL_TITLE_HINTS = (
+    (re.compile(r"\b(?:dentyst\w*|stomatolog\w*|dentist)\b", re.IGNORECASE), "Wizyta u dentysty"),
+    (re.compile(r"\b(?:lekarz\w*|przychodni\w*|klinik\w*|doctor|clinic)\b", re.IGNORECASE), "Wizyta lekarska"),
+    (re.compile(r"\b(?:wizyt\w*|appointment)\b", re.IGNORECASE), "Wizyta"),
+    (re.compile(r"\b(?:spotkani\w*|meeting)\b", re.IGNORECASE), "Spotkanie"),
+    (re.compile(r"\b(?:rezerwacj\w*|booking|reservation)\b", re.IGNORECASE), "Rezerwacja"),
+    (re.compile(r"\b(?:lot\b|flight|odpraw\w*)\b", re.IGNORECASE), "Lot"),
+    (re.compile(r"\b(?:poci[aą]g\w*|train|pkp|intercity)\b", re.IGNORECASE), "Podróż pociągiem"),
+    (re.compile(r"\b(?:kurier\w*|paczk\w*|inpost|dhl|dpd|ups|delivery)\b", re.IGNORECASE), "Dostawa paczki"),
+    (re.compile(r"\b(?:odbi[oó]r\w*|pickup)\b", re.IGNORECASE), "Odbiór"),
+)
+
+_CAL_LOCATION_RE = re.compile(
+    r"\b((?:ul\.?|al\.?|pl\.?|os\.?)\s+[A-ZĄĆĘŁŃÓŚŹŻa-ząćęłńóśźż0-9.-]+(?:\s+[A-ZĄĆĘŁŃÓŚŹŻa-ząćęłńóśźż0-9/-]+){0,3})",
+    re.UNICODE,
+)
+
+
+def extract_calendar_event_from_sms(
+    text: str,
+    sender: str = "",
+    phone: str = "",
+    ref_timestamp: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Extract a TechSuite calendar.draft_event (v1) payload from an SMS message."""
+    now_dt = (
+        datetime.datetime.fromtimestamp(ref_timestamp)
+        if ref_timestamp is not None
+        else datetime.datetime.now()
+    )
+    raw = _CAL_CTRL_RE.sub("", str(text or "").replace("\r\n", "\n").replace("\r", "\n")).strip()
+    clean_sender = re.sub(r"[\x00-\x1f\x7f]+", " ", str(sender or "")).strip()[:80]
+    clean_phone = re.sub(r"[^0-9+\-\s()]+", "", str(phone or "")).strip()[:32]
+
+    # Strip URLs before scanning dates/times so URL numbers do not false-match
+    url_match = _CAL_URL_RE.search(raw)
+    source_url = url_match.group(0).rstrip(".,;)") if url_match else ""
+    scrubbed = _CAL_URL_RE.sub(" ", raw)
+
+    # 1. Extract date
+    ev_date: Optional[datetime.date] = None
+    m_iso = _CAL_ISO_DATE_RE.search(scrubbed)
+    if m_iso:
+        try:
+            ev_date = datetime.date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+        except ValueError:
+            ev_date = None
+
+    if ev_date is None:
+        m_eu = _CAL_EU_DATE_RE.search(scrubbed)
+        if m_eu:
+            day = int(m_eu.group(1))
+            month = int(m_eu.group(2))
+            yr_raw = m_eu.group(3)
+            if yr_raw:
+                year = int(yr_raw) if len(yr_raw) == 4 else (2000 + int(yr_raw))
+            else:
+                year = now_dt.year
+            try:
+                cand = datetime.date(year, month, day)
+                if not yr_raw and cand < (now_dt.date() - datetime.timedelta(days=7)):
+                    cand = datetime.date(year + 1, month, day)
+                ev_date = cand
+            except ValueError:
+                ev_date = None
+
+    if ev_date is None:
+        for pat, delta_days in _CAL_RELATIVE_DAYS:
+            if pat.search(scrubbed):
+                ev_date = now_dt.date() + datetime.timedelta(days=delta_days)
+                break
+
+    if ev_date is None:
+        for pat, target_wd in _CAL_WEEKDAYS:
+            if pat.search(scrubbed):
+                delta = (target_wd - now_dt.weekday()) % 7
+                if delta == 0:
+                    delta = 7
+                ev_date = now_dt.date() + datetime.timedelta(days=delta)
+                break
+
+    # 2. Extract time or time range
+    start_time: Optional[Tuple[int, int]] = None
+    end_time: Optional[Tuple[int, int]] = None
+    m_rng = _CAL_TIME_RANGE_RE.search(scrubbed)
+    if m_rng:
+        start_time = (int(m_rng.group(1)), int(m_rng.group(2)))
+        end_time = (int(m_rng.group(3)), int(m_rng.group(4)))
+    else:
+        m_tm = _CAL_TIME_SINGLE_RE.search(scrubbed)
+        if m_tm:
+            if m_tm.group(1) is not None:
+                start_time = (int(m_tm.group(1)), int(m_tm.group(2)))
+            elif m_tm.group(3) is not None:
+                start_time = (int(m_tm.group(3)), int(m_tm.group(4) or 0))
+
+    if start_time is not None and ev_date is None:
+        ev_date = now_dt.date()
+        if (start_time[0], start_time[1]) < (now_dt.hour, now_dt.minute):
+            ev_date = ev_date + datetime.timedelta(days=1)
+
+    # 3. Build ISO timestamps
+    start_iso = ""
+    end_iso = ""
+    all_day = False
+    if ev_date is not None:
+        if start_time is not None:
+            start_dt = datetime.datetime(ev_date.year, ev_date.month, ev_date.day, start_time[0], start_time[1])
+            start_iso = start_dt.strftime("%Y-%m-%dT%H:%M:00")
+            if end_time is not None:
+                end_dt = datetime.datetime(ev_date.year, ev_date.month, ev_date.day, end_time[0], end_time[1])
+                if end_dt <= start_dt:
+                    end_dt = start_dt + datetime.timedelta(hours=1)
+            else:
+                end_dt = start_dt + datetime.timedelta(hours=1)
+            end_iso = end_dt.strftime("%Y-%m-%dT%H:%M:00")
+        else:
+            all_day = True
+            start_iso = ev_date.strftime("%Y-%m-%d")
+            end_iso = ev_date.strftime("%Y-%m-%d")
+
+    # 4. Smart title & location
+    title = ""
+    for pat, label in _CAL_TITLE_HINTS:
+        if pat.search(scrubbed):
+            title = f"{label} — {clean_sender}" if clean_sender else label
+            break
+    if not title:
+        first_line = raw.split("\n", 1)[0].strip()
+        if clean_sender and first_line:
+            title = f"{clean_sender}: {first_line[:60]}"
+        elif first_line:
+            title = first_line[:80]
+        elif clean_sender:
+            title = f"SMS: {clean_sender}"
+        else:
+            title = "SMS"
+
+    loc_m = _CAL_LOCATION_RE.search(scrubbed)
+    location = loc_m.group(1).strip(" .,;") if loc_m else ""
+
+    header_parts = []
+    if clean_sender:
+        header_parts.append(f"SMS: {clean_sender}")
+    if clean_phone and clean_phone != clean_sender:
+        header_parts.append(clean_phone)
+    header = " (" + " • ".join(header_parts) + ")" if header_parts else ""
+    description = (f"FishMessage{header}\n\n{raw}" if raw else f"FishMessage{header}").strip()[:3500]
+
+    payload: Dict[str, Any] = {
+        "v": 1,
+        "action": "calendar.draft_event",
+        "sourceApp": "fishmessage",
+        "sourceLabel": clean_sender or clean_phone or "SMS",
+        "title": title[:160],
+        "location": location[:200],
+        "description": description,
+        "allDay": all_day,
+        "sourceRef": {
+            "url": source_url,
+            "phone": clean_phone,
+        },
+    }
+    if start_iso:
+        payload["startIso"] = start_iso
+    if end_iso:
+        payload["endIso"] = end_iso
+    if not all_day and start_iso:
+        payload["reminderMinutes"] = 30
+
+    return payload
+
+
+def _write_calendar_inbox_fallback(payload: Dict[str, Any]) -> Tuple[bool, str]:
+    """Atomically write hardened single-use draft fallback in ~/Documents/.techsuite/."""
+    try:
+        CALENDAR_INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        if os.path.islink(str(CALENDAR_INBOX_FILE)):
+            return (False, "unsafe_symlink")
+        enriched = dict(payload)
+        enriched["ts"] = int(time.time())
+        enriched["ttl"] = CALENDAR_INBOX_TTL
+        raw_bytes = json.dumps(enriched, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        tmp_path = CALENDAR_INBOX_DIR / f".calendar_draft.{os.getpid()}.tmp"
+        if os.path.islink(str(tmp_path)):
+            os.unlink(str(tmp_path))
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, raw_bytes)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.chmod(str(tmp_path), 0o600)
+        os.replace(str(tmp_path), str(CALENDAR_INBOX_FILE))
+        return (True, "")
+    except OSError as exc:
+        return (False, str(exc))
+
+
+def _dispatch_calendar_dbus(method: str, arg_str: str) -> Tuple[bool, str]:
+    if shutil.which("dbus-send") is None:
+        return (False, "dbus-send unavailable")
+    try:
+        proc = subprocess.run(
+            [
+                "dbus-send",
+                "--session",
+                "--type=method_call",
+                "--print-reply",
+                "--dest=org.techsuite.Calendar",
+                "/calendar",
+                f"org.techsuite.Calendar.{method}",
+                f"string:{arg_str}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0:
+            return (True, "")
+        return (False, (proc.stderr or proc.stdout or f"rc={proc.returncode}").strip())
+    except Exception as exc:
+        return (False, str(exc))
+
+
+def send_sms_to_calendar(text: str, sender: str = "", phone: str = "") -> Dict[str, Any]:
+    """Extract an event draft from SMS text and dispatch it to Tech-Calendar."""
+    payload = extract_calendar_event_from_sms(text, sender=sender, phone=phone)
+    payload_json = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+
+    ok, err = _dispatch_calendar_dbus("draftEvent", payload_json)
+    if ok:
+        return {"ok": True, "transport": "dbus", "title": payload["title"], "startIso": payload.get("startIso", "")}
+
+    fb_ok, fb_err = _write_calendar_inbox_fallback(payload)
+    if fb_ok:
+        return {
+            "ok": True,
+            "transport": "inbox",
+            "title": payload["title"],
+            "startIso": payload.get("startIso", ""),
+            "dbusError": err,
+        }
+    return {"ok": False, "error": fb_err or err or "calendar_dispatch_failed"}
+
+
+def send_ics_to_calendar(file_path: str) -> Dict[str, Any]:
+    """Dispatch an MMS .ics attachment path to Tech-Calendar."""
+    raw_path = str(file_path or "").strip()
+    if not raw_path or not os.path.isfile(raw_path):
+        return {"ok": False, "error": "ics_not_found"}
+
+    ok, err = _dispatch_calendar_dbus("importIcsFile", raw_path)
+    if ok:
+        return {"ok": True, "transport": "dbus", "path": raw_path}
+
+    fb_ok, fb_err = _write_calendar_inbox_fallback({
+        "v": 1,
+        "action": "calendar.draft_event",
+        "sourceApp": "fishmessage",
+        "icsPath": raw_path,
+    })
+    if fb_ok:
+        return {"ok": True, "transport": "inbox", "path": raw_path, "dbusError": err}
+    return {"ok": False, "error": fb_err or err or "calendar_dispatch_failed"}

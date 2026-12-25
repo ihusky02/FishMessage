@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Lightweight native Sailfish OS SMS &amp; MMS messaging app</strong><br/>
-  Multi-select Delete &amp; Archive &bull; Inline Paperclip MMS Picker &bull; Low-RAM C++ Models &bull; GitHub Auto-Update
+  Multi-select &amp; Duplicate Cleanup &bull; Group Messages (E2EE) &bull; Tech-Web OTP &bull; Tech-Calendar Integration &bull; GitHub Auto-Update
 </p>
 
 ---
@@ -19,29 +19,34 @@
 - **Automatic system-language interface:** Automatically adapts the entire UI and backend status messages to your active Sailfish OS system language (`en`, `pl`, `de`, `fr`, `es`, `it`, `cs`, `fi`, `sv`, `nl`, with English fallback).
 - **Multi-select messages & conversations:** Long-press any message (or use the pulley menu) to select as many individual SMS/MMS messages or entire threads as you want, then **delete** them in one action (with 5-second Remorse undo) or **archive** them locally.
 - **Automatic duplicate SMS cleanup:** Automatically detects and removes carrier-retransmitted inbound duplicate SMS messages (and automated retry bursts) via native `libcommhistory` C++ APIs, with a manual **Remove duplicate SMS** action in the pulley menu.
+- **Group Messages (E2EE):** Encrypted group messaging foundation (`AES-256-GCM` + `HKDF-SHA256`) over SMS with invite tokens and key rotation.
+- **Tech-Calendar integration:** Detects Polish/English dates, times, ranges, and locations in SMS messages for one-tap event drafts, plus tappable `.ics` MMS attachment handoff directly to Tech-Calendar via Session D-Bus (`org.techsuite.Calendar`) and hardened `TechSuite.permission` inbox fallback.
+- **Hardened SMS OTP handoff for Tech-Web:** Automatically extracts strictly numeric 4–8 digit verification codes (0600 permissions, 120 s TTL) for one-tap autofill in Tech-Web.
 - **Local archiving (copy or archive & remove):** Saves selected messages—including copied MMS attachments—into `~/.local/share/harbour-fishmessage/archive/` as clean JSON + standalone offline HTML, browsable right inside **FishMessage → Archived messages**.
 - **Inline paperclip (`📎`) safe MMS photo & file pickers (up to 10 MB):** Tap the paperclip icon directly inside the text input bar to browse **all photos** across safe user folders (`Pictures`, `Screenshots`, `Camera`, `Downloads`, `Documents`, `android_storage`, SD card) with category filter chips, or pick any other file from a strictly sandboxed **user-folder-only file browser** that never exposes system directories or hidden dotfiles (max **10 MB**).
 - **Optimized for low RAM usage:**
   - Uses Sailfish OS's native C++ `CommGroupManager` and `CommConversationModel` with background threads and lazy pagination (`50` messages per chunk, load more on demand).
   - Caps MMS thumbnail decoding (`sourceSize: 360×360`, `asynchronous: true`, `cache: false`) and trims `ListView` cache buffers.
-  - Loads the pure-stdlib Python helper (`fishmessage_backend.py`) **lazily on demand** (only when archiving, inspecting an attachment, or checking updates—zero Python heap during normal messaging).
-- **Built-in GitHub auto-updater:** Checks `ihusky02/FishMessage` GitHub Releases for new tags, verifies SHA-256 checksums, and atomically installs updates into `~/.local/share/harbour-fishmessage/runtime/` without requiring root privileges.
+  - Loads the pure-stdlib Python helper (`fishmessage_backend.py`) **lazily on demand** (zero Python heap during normal messaging).
+- **Built-in GitHub auto-updater (Stable / Alpha):** Checks `ihusky02/FishMessage` (or `ihusky02/FishMessage-alpha`) GitHub Releases for new tags, verifies SHA-256 checksums, and atomically installs updates into `~/.local/share/harbour-fishmessage/runtime/` without requiring root privileges.
+
+### Release Channels
+- **Stable (`FishMessage`)** — Tested, verified releases land here.
+- **Alpha (`FishMessage-alpha`)** — Early test builds live at [ihusky02/FishMessage-alpha](https://github.com/ihusky02/FishMessage-alpha).
 
 ## Installation
 
-### From a Linux PC over USB / SSH
+### From a Linux/macOS PC over USB / Wi-Fi SSH
 ```bash
 git clone https://github.com/ihusky02/FishMessage.git
 cd FishMessage
-chmod +x install.sh
-./install.sh root@192.168.2.15
+sh install.sh defaultuser@192.168.2.15
 ```
 
 ### Directly on Sailfish OS
 ```bash
 cd FishMessage
-chmod +x install.sh
-devel-su ./install.sh
+devel-su sh install.sh
 ```
 
 ### Updating
